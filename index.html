@@ -228,11 +228,29 @@ function vMesNav(ym, a) { return '<div class="mes"><button class="icobtn" data-a
 
 function vExtrato() {
   const d = S.d; S.itens = d.itens;
-  let h = '<div class="top"><h1>Extrato</h1>' + eye() + '</div>' + vMesNav(d.ym, 'mesE');
-  h += '<div class="kpis"><div><small>Despesas</small><b>' + money(d.despesas) + '</b></div><div><small>Receitas</small><b>' + money(d.receitas) + '</b></div></div>';
-  if (!d.itens.length) return h + '<div class="loading">Nenhum lançamento neste mês.</div>';
-  let dia = '';
+  const cs = [], gs = [], sc = {}, sg = {};
   d.itens.forEach(r => {
+    if (r.banco) { const k = r.banco + '|' + r.conta; if (!sc[k]) { sc[k] = 1; cs.push([k, r.banco + ' — ' + r.conta]); } }
+    if (r.tipo !== 'Interno' && r.grupo) {
+      if (!sg['g:' + r.grupo]) { sg['g:' + r.grupo] = 1; gs.push(['g:' + r.grupo, r.grupo + ' (todas)']); }
+      const kc = 'c:' + r.grupo + '|' + r.cat; if (!sg[kc]) { sg[kc] = 1; gs.push([kc, r.grupo + ' › ' + r.cat]); }
+    }
+  });
+  if (S.fc && !sc[S.fc]) cs.push([S.fc, S.fc.replace('|', ' — ')]);
+  if (S.fg && !sg[S.fg]) gs.push([S.fg, S.fg.slice(2).replace('|', ' › ')]);
+  cs.sort((a, b) => a[1].localeCompare(b[1])); gs.sort((a, b) => a[1].localeCompare(b[1]));
+  const so = (id, ph, list, cur) => '<select id="' + id + '" style="flex:1;min-width:0;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:14px"><option value="">' + ph + '</option>' + list.map(o => '<option value="' + esc(o[0]) + '"' + (o[0] === cur ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
+  const filt = r => (!S.fc || r.banco + '|' + r.conta === S.fc) && (!S.fg || (r.tipo !== 'Interno' && (S.fg.indexOf('g:') === 0 ? r.grupo === S.fg.slice(2) : r.grupo + '|' + r.cat === S.fg.slice(2))));
+  const its = d.itens.filter(filt), filtrando = !!(S.fc || S.fg);
+  const desp = filtrando ? its.filter(r => r.tipo === 'Despesa').reduce((a, r) => a + Math.abs(r.valor), 0) : d.despesas;
+  const rec = filtrando ? its.filter(r => r.tipo === 'Receita').reduce((a, r) => a + Math.abs(r.valor), 0) : d.receitas;
+  let h = '<div class="top"><h1>Extrato</h1>' + eye() + '</div>' + vMesNav(d.ym, 'mesE');
+  h += '<div style="display:flex;gap:8px;margin:0 0 12px">' + so('fcon', 'Todas as contas', cs, S.fc || '') + so('fcat', 'Todas as categorias', gs, S.fg || '') + '</div>';
+  h += '<div class="kpis"><div><small>Despesas</small><b>' + money(desp) + '</b></div><div><small>Receitas</small><b>' + money(rec) + '</b></div></div>';
+  if (!d.itens.length) return h + '<div class="loading">Nenhum lançamento neste mês.</div>';
+  if (!its.length) return h + '<div class="loading">Nenhum lançamento com esse filtro.</div>';
+  let dia = '';
+  its.forEach(r => {
     if (r.data !== dia) { dia = r.data; const dt = new Date(r.data + 'T12:00:00'); h += '<div class="dia">' + DSEM[dt.getDay()] + ', ' + dm(r.data) + '</div>'; }
     const sinal = r.tipo === 'Receita' ? '+' : r.tipo === 'Despesa' ? '−' : '';
     const sub = r.tipo === 'Interno' ? 'Transferência · ' + r.banco + ' — ' + r.conta : r.grupo + ' › ' + r.cat + ' · ' + r.conta + (r.parcela ? ' · ' + r.parcela : '');
@@ -372,7 +390,7 @@ function formSheet(titulo, campos, botao, onOk, extra) {
   let h = '<h3>' + esc(titulo) + '</h3>' + campos.map(c => '<div class="f"><label>' + esc(c.l) + '</label>' + (c.sel ? '<select id="g_' + c.id + '">' + opt(c.sel, c.v) + '</select>' : '<input id="g_' + c.id + '" ' + (c.num ? 'inputmode="decimal"' : '') + ' ' + (c.type ? 'type="' + c.type + '"' : '') + ' value="' + esc(c.v == null ? '' : c.v) + '" placeholder="' + esc(c.p || '') + '">') + '</div>').join('') +
     '<button class="btn" id="g_ok">' + botao + '</button>' + (extra || '') + '<button class="btn sec" data-a="ovclose2">Cancelar</button>';
   openSheet(h);
-  $('#g_ok').onclick = async () => { const v = {}; campos.forEach(c => v[c.id] = document.getElementById('g_' + c.id).value); const b = $('#g_ok'); b.disabled = true; try { await onOk(v); closeSheet(); reload(); } catch (e) { toast(e.message); b.disabled = false; } };
+  $('#g_ok').onclick = async () => { const v = {}; campos.forEach(c => v[c.id] = document.getElementById('g_' + c.id).value); const b = $('#g_ok'); b.disabled = true; try { const rr = await onOk(v); closeSheet(); if (rr === 'local') render(); else reload(); } catch (e) { toast(e.message); b.disabled = false; } };
 }
 const tiposConta = [['Conta corrente', 'Conta corrente'], ['Cartão de crédito', 'Cartão de crédito'], ['Cofrinho', 'Cofrinho'], ['Aplicação', 'Aplicação']];
 
@@ -427,7 +445,7 @@ document.addEventListener('click', async ev => {
   if (a === 'sair') return sair();
   if (a === 'conf') {
     const c = S.d[+v], k = 'conf_' + c.banco + '|' + c.conta, cur = ls(k);
-    return formSheet('Saldo no banco', [{ id: 'v', l: c.banco + ' — ' + c.conta + ' (saldo no banco, R$)', v: cur != null ? inpNum(cur) : '', num: 1, p: '0,00' }], 'Conferir', async x => { if (x.v.trim() === '') ls(k, null); else ls(k, String(parseNum(x.v))); }, '<button class="btn del" id="gl">Limpar conferência</button>');
+    return formSheet('Saldo no banco', [{ id: 'v', l: c.banco + ' — ' + c.conta + ' (saldo no banco, R$)', v: cur != null ? inpNum(cur) : '', num: 1, p: '0,00' }], 'Conferir', async x => { if (x.v.trim() === '') ls(k, null); else ls(k, String(parseNum(x.v))); return 'local'; }, '<button class="btn del" id="gl">Limpar conferência</button>');
   }
   if (a === 'catadd') {
     const gr = [...new Set(S.d.categorias.map(c => c.grupo))];
@@ -451,6 +469,7 @@ document.addEventListener('click', async ev => {
   if (a === 'basefix') return formSheet('Valor fixo da base', [{ id: 'v', l: 'Valor fixo (R$) — aceita conta, ex.: 3000-250', v: inpNum(S.d.base.valor) }], 'Salvar', async x => { await api('baseSet', { valor: parseNum(x.v) }); });
   if (a === 'media') return formSheet('Média das faturas', [{ id: 'v', l: 'Média (R$) — só informativo', v: inpNum(S.d.media), num: 1 }], 'Salvar', async x => { await api('mediaSet', { valor: x.v }); });
 });
+document.addEventListener('change', ev => { const i = ev.target && ev.target.id; if (i === 'fcon') { S.fc = ev.target.value; render(); } else if (i === 'fcat') { S.fg = ev.target.value; render(); } });
 document.addEventListener('change', async ev => { if (ev.target && ev.target.id === 'basesel') { try { await api('baseSet', { tipo: ev.target.value }); toast('Base atualizada.'); reload(); } catch (e) { toast(e.message); } } });
 /* botões extras dentro das folhas (limpar/remover/excluir) */
 document.addEventListener('click', async ev => {
