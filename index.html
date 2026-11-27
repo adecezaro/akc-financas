@@ -226,26 +226,37 @@ function vInicio() {
 
 function vMesNav(ym, a) { return '<div class="mes"><button class="icobtn" data-a="' + a + '" data-v="-1">' + ico('esq') + '</button><b>' + ymLabel(ym) + '</b><button class="icobtn" data-a="' + a + '" data-v="1">' + ico('dir') + '</button></div>'; }
 
-function vExtrato() {
-  const d = S.d; S.itens = d.itens;
+function extOpts(itens) {
   const cs = [], gs = [], sc = {}, sg = {};
-  d.itens.forEach(r => {
+  itens.forEach(r => {
     if (r.banco) { const k = r.banco + '|' + r.conta; if (!sc[k]) { sc[k] = 1; cs.push([k, r.banco + ' — ' + r.conta]); } }
     if (r.tipo !== 'Interno' && r.grupo) {
       if (!sg['g:' + r.grupo]) { sg['g:' + r.grupo] = 1; gs.push(['g:' + r.grupo, r.grupo + ' (todas)']); }
       const kc = 'c:' + r.grupo + '|' + r.cat; if (!sg[kc]) { sg[kc] = 1; gs.push([kc, r.grupo + ' › ' + r.cat]); }
     }
   });
-  if (S.fc && !sc[S.fc]) cs.push([S.fc, S.fc.replace('|', ' — ')]);
-  if (S.fg && !sg[S.fg]) gs.push([S.fg, S.fg.slice(2).replace('|', ' › ')]);
+  (S.fc || []).forEach(k => { if (!sc[k]) { sc[k] = 1; cs.push([k, k.replace('|', ' — ')]); } });
+  (S.fg || []).forEach(k => { if (!sg[k]) { sg[k] = 1; gs.push([k, k.slice(2).replace('|', ' › ')]); } });
   cs.sort((a, b) => a[1].localeCompare(b[1])); gs.sort((a, b) => a[1].localeCompare(b[1]));
-  const so = (id, ph, list, cur) => '<select id="' + id + '" style="flex:1;min-width:0;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:14px"><option value="">' + ph + '</option>' + list.map(o => '<option value="' + esc(o[0]) + '"' + (o[0] === cur ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
-  const filt = r => (!S.fc || r.banco + '|' + r.conta === S.fc) && (!S.fg || (r.tipo !== 'Interno' && (S.fg.indexOf('g:') === 0 ? r.grupo === S.fg.slice(2) : r.grupo + '|' + r.cat === S.fg.slice(2))));
-  const its = d.itens.filter(filt), filtrando = !!(S.fc || S.fg);
+  return { cs, gs };
+}
+function fSheet(tp) {
+  const o = extOpts(S.d.itens || []), list = tp === 'fc' ? o.cs : o.gs, sel = (tp === 'fc' ? S.fc : S.fg) || [];
+  openSheet('<h3>' + (tp === 'fc' ? 'Contas' : 'Categorias') + '</h3><div class="card" style="max-height:52vh;overflow:auto">' + list.map(x => '<label class="row" style="cursor:pointer"><div class="l"><div class="t">' + esc(x[1]) + '</div></div><input type="checkbox" data-f="' + tp + '" value="' + esc(x[0]) + '"' + (sel.indexOf(x[0]) >= 0 ? ' checked' : '') + ' style="width:22px;height:22px;accent-color:#ddd;flex:0 0 auto"></label>').join('') + '</div><button class="btn" data-a="ovclose2">Concluir</button><button class="btn sec" data-a="fclr" data-v="' + tp + '">Limpar seleção</button>');
+}
+function vExtrato() {
+  const d = S.d; S.itens = d.itens; S.fc = S.fc || []; S.fg = S.fg || [];
+  if (!Array.isArray(S.fc)) S.fc = S.fc ? [S.fc] : [];
+  if (!Array.isArray(S.fg)) S.fg = S.fg ? [S.fg] : [];
+  const o = extOpts(d.itens);
+  const lab = (sel, list, todas, plural) => !sel.length ? todas : sel.length === 1 ? ((list.find(x => x[0] === sel[0]) || [0, sel[0]])[1]) : sel.length + ' ' + plural;
+  const btn = (v, txt) => '<button data-a="fopen" data-v="' + v + '" style="flex:1;min-width:0;text-align:left;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(txt) + ' ▾</button>';
+  const filt = r => (!S.fc.length || S.fc.indexOf(r.banco + '|' + r.conta) >= 0) && (!S.fg.length || (r.tipo !== 'Interno' && S.fg.some(k => k.indexOf('g:') === 0 ? r.grupo === k.slice(2) : r.grupo + '|' + r.cat === k.slice(2))));
+  const its = d.itens.filter(filt), filtrando = !!(S.fc.length || S.fg.length);
   const desp = filtrando ? its.filter(r => r.tipo === 'Despesa').reduce((a, r) => a + Math.abs(r.valor), 0) : d.despesas;
   const rec = filtrando ? its.filter(r => r.tipo === 'Receita').reduce((a, r) => a + Math.abs(r.valor), 0) : d.receitas;
   let h = '<div class="top"><h1>Extrato</h1>' + eye() + '</div>' + vMesNav(d.ym, 'mesE');
-  h += '<div style="display:flex;gap:8px;margin:0 0 12px">' + so('fcon', 'Todas as contas', cs, S.fc || '') + so('fcat', 'Todas as categorias', gs, S.fg || '') + '</div>';
+  h += '<div style="display:flex;gap:8px;margin:0 0 12px">' + btn('fc', lab(S.fc, o.cs, 'Todas as contas', 'contas')) + btn('fg', lab(S.fg, o.gs, 'Todas as categorias', 'categorias')) + '</div>';
   h += '<div class="kpis"><div><small>Despesas</small><b>' + money(desp) + '</b></div><div><small>Receitas</small><b>' + money(rec) + '</b></div></div>';
   if (!d.itens.length) return h + '<div class="loading">Nenhum lançamento neste mês.</div>';
   if (!its.length) return h + '<div class="loading">Nenhum lançamento com esse filtro.</div>';
@@ -287,8 +298,8 @@ function vMais() {
   }
   if (sub === 'resumo') {
     return back('Resumo por conta') + '<div class="sub" style="margin-bottom:10px">Toque em uma conta e informe o saldo do banco para ver a diferença.</div><div class="card">' + d.map((c, i) => {
-      const conf = ls('conf_' + c.banco + '|' + c.conta), ref = c.saldo, diff = conf != null ? ref - parseFloat(conf) : null;
-      return '<button class="row" data-a="conf" data-v="' + i + '"><div class="l"><div class="t">' + esc(c.banco + ' — ' + c.conta) + '</div><div class="s">' + esc(c.tipo) + (c.fecha ? ' · fecha ' + dm(c.fecha) : '') + (diff != null ? ' · banco: ' + money(parseFloat(conf)) + ' · ' + (Math.abs(diff) < 0.005 ? 'confere' : 'diferença ' + money(diff)) : '') + '</div></div><div class="v">' + money(c.saldo) + '</div></button>';
+      const conf = ls('conf_' + c.banco + '|' + c.conta), ref = /^Cart/.test(c.tipo) ? -c.saldo : c.saldo, diff = conf != null ? ref - parseFloat(conf) : null;
+      return '<button class="row" data-a="conf" data-v="' + i + '"><div class="l"><div class="t">' + esc(c.banco + ' — ' + c.conta) + '</div><div class="s">' + esc(c.tipo) + (c.fecha ? ' · fecha ' + dm(c.fecha) : '') + '</div>' + (diff != null ? '<div class="s" style="white-space:normal;color:' + (Math.abs(diff) < 0.005 ? 'var(--mut)' : 'var(--neg)') + '">banco: ' + money(parseFloat(conf)) + ' · ' + (Math.abs(diff) < 0.005 ? 'confere ✓' : 'diferença ' + money(diff)) + '</div>' : '') + '</div><div class="v">' + money(c.saldo) + '</div></button>';
     }).join('') + '</div>';
   }
   if (sub === 'cats') {
@@ -411,6 +422,8 @@ document.addEventListener('click', async ev => {
     catch (e) { S.token = ''; if (S.tela === 'login') { const er = $('#lerr'); if (er) er.textContent = e.message; t.disabled = false; t.textContent = 'Entrar'; } }
     return;
   }
+  if (a === 'fopen') return fSheet(v);
+  if (a === 'fclr') { if (v === 'fc') S.fc = []; else S.fg = []; closeSheet(); return render(); }
   if (a === 'lancar') return lancar();
   if (a === 'ltipo') { readL(); S.L.tipo = v; fixCat(); return drawL(); }
   if (a === 'atalho') return preencher(S.init.atalhos[+v], true);
@@ -469,7 +482,7 @@ document.addEventListener('click', async ev => {
   if (a === 'basefix') return formSheet('Valor fixo da base', [{ id: 'v', l: 'Valor fixo (R$) — aceita conta, ex.: 3000-250', v: inpNum(S.d.base.valor) }], 'Salvar', async x => { await api('baseSet', { valor: parseNum(x.v) }); });
   if (a === 'media') return formSheet('Média das faturas', [{ id: 'v', l: 'Média (R$) — só informativo', v: inpNum(S.d.media), num: 1 }], 'Salvar', async x => { await api('mediaSet', { valor: x.v }); });
 });
-document.addEventListener('change', ev => { const i = ev.target && ev.target.id; if (i === 'fcon') { S.fc = ev.target.value; render(); } else if (i === 'fcat') { S.fg = ev.target.value; render(); } });
+document.addEventListener('change', ev => { const e = ev.target; if (e && e.dataset && e.dataset.f) { const a = e.dataset.f === 'fc' ? (S.fc = S.fc || []) : (S.fg = S.fg || []); const i = a.indexOf(e.value); if (e.checked && i < 0) a.push(e.value); if (!e.checked && i >= 0) a.splice(i, 1); render(); } });
 document.addEventListener('change', async ev => { if (ev.target && ev.target.id === 'basesel') { try { await api('baseSet', { tipo: ev.target.value }); toast('Base atualizada.'); reload(); } catch (e) { toast(e.message); } } });
 /* botões extras dentro das folhas (limpar/remover/excluir) */
 document.addEventListener('click', async ev => {
