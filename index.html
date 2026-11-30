@@ -169,15 +169,15 @@ async function load() {
   const T = S.tela; let acao = null, dd = null;
   if (T === 'inicio') acao = 'inicio';
   else if (T === 'extrato') { S.ym = S.ym || S.init.hoje.slice(0, 7); acao = 'extrato'; dd = { ym: S.ym }; }
-  else if (T === 'analises') { S.ymA = S.ymA || S.init.hoje.slice(0, 7); acao = 'analises'; dd = { ym: S.ymA }; }
+  else if (T === 'analises') { if (S.aTab === 'contas') acao = 'contas'; else { S.ymA = S.ymA || S.init.hoje.slice(0, 7); acao = 'analises'; dd = { ym: S.ymA }; } }
   else if (T === 'mais') { if (S.sub === 'resumo') acao = 'resumo'; else if (S.sub) acao = 'config'; }
   if (!acao) { S.d = {}; render(); return; }
-  const key = acao + JSON.stringify(dd || {});
+  const key = acao + JSON.stringify(dd || {}); S.ac = acao;
   S.d = cget(key);
   render();
   try {
     const n = await api(acao, S.fresh ? Object.assign({}, dd, { f: Date.now() }) : dd); S.fresh = false; cset(key, n);
-    if (S.tela === T) { S.d = n; render(); }
+    if (S.tela === T && S.ac === acao) { S.d = n; render(); }
   } catch (e) { if (S.tela !== 'login' && !S.d) { $('#app').innerHTML = '<div class="loading">' + esc(e.message) + '<br><br><button class="btn sec" data-a="reload">Tentar de novo</button></div>'; } }
 }
 const reload = () => { S.d = null; load(); };
@@ -271,8 +271,10 @@ function vExtrato() {
 }
 
 function vAnalises() {
+  if (S.aTab === 'contas') return vContas();
+  if (!S.d.meses) return '<div class="loading">Carregando…</div>';
   const d = S.d, max = Math.max.apply(null, d.meses.map(m => m.total).concat([1])), cores = ['--c1', '--c2', '--c3', '--c4', '--c5', '--c6'];
-  let h = '<div class="top"><h1>Análises</h1>' + eye() + '</div>' + vMesNav(d.ym, 'mesA');
+  let h = '<div class="top"><h1>Análises</h1>' + eye() + '</div>' + aSeg() + vMesNav(d.ym, 'mesA');
   h += '<div class="kpis"><div><small>Total de despesas</small><b>' + money(d.total) + '</b></div></div>';
   h += '<h2>Últimos 12 meses</h2><svg viewBox="0 0 240 90" style="width:100%;height:auto">';
   d.meses.forEach((m, i) => { const bh = S.hide ? 6 : Math.max(2, m.total / max * 70), cur = m.ym === d.ym; h += '<rect x="' + (i * 20 + 3) + '" y="' + (74 - bh) + '" width="14" height="' + bh + '" rx="3" fill="' + (cur ? 'var(--fg)' : 'var(--bar)') + '"/><text x="' + (i * 20 + 10) + '" y="87" font-size="6" text-anchor="middle" fill="var(--mut)">' + MES[+m.ym.slice(5, 7) - 1].slice(0, 3) + '</text>'; });
@@ -424,6 +426,13 @@ document.addEventListener('click', async ev => {
   }
   if (a === 'fopen') return fSheet(v);
   if (a === 'fclr') { if (v === 'fc') S.fc = []; else S.fg = []; closeSheet(); return render(); }
+  if (a === 'atab') { S.aTab = v; return go('analises'); }
+  if (a === 'cmodo') { S.cModo = v; S.cSel = null; S.cPt = null; return render(); }
+  if (a === 'csel') { S.cSel = S.cSel === v ? null : v; S.cPt = null; return render(); }
+  if (a === 'cpt') { S.cPt = +v; return render(); }
+  if (a === 'ccard') { S.cCard = v || null; S.cCat = null; return render(); }
+  if (a === 'ccat') { S.cCat = S.cCat === v ? null : v; return render(); }
+  if (a === 'cbar') { S.cBar = S.cBar === v ? null : v; return render(); }
   if (a === 'lancar') return lancar();
   if (a === 'ltipo') { readL(); S.L.tipo = v; fixCat(); return drawL(); }
   if (a === 'atalho') return preencher(S.init.atalhos[+v], true);
@@ -572,6 +581,92 @@ async function delItem(r) {
   const ids = [r.id];
   if (r.tipo === 'Interno') { const par = S.itens.find(x => x.id !== r.id && x.tipo === 'Interno' && x.data === r.data && x.desc === r.desc && Math.abs(x.valor + r.valor) < 0.005); if (par) ids.push(par.id); }
   closeSheet(); toast('Excluindo…'); try { await api('excluir', { ids }); toast('Excluído.'); reload(); } catch (e) { toast(e.message); }
+}
+/* ---------- Análises: aba Contas ---------- */
+const PAL = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)', '#8FD1A8', '#E3909C', '#B9A3E3', '#7FCAC3', '#E8C766', '#9AA9B5'];
+function pill(act, v, l, on) { return '<button data-a="' + act + '" data-v="' + v + '" style="flex:1;padding:9px 6px;border:0;border-radius:9px;font-size:14px;font-weight:600;background:' + (on ? 'var(--fg)' : 'transparent') + ';color:' + (on ? 'var(--bg)' : 'var(--mut)') + '">' + l + '</button>'; }
+function aSeg() { const k = S.aTab || 'mes'; return '<div style="display:flex;gap:4px;background:var(--surf);border-radius:12px;padding:4px;margin:0 0 14px">' + pill('atab', 'mes', 'Gastos do mês', k === 'mes') + pill('atab', 'contas', 'Contas', k === 'contas') + '</div>'; }
+function pctF(v, t) { return t ? (v / t * 100).toFixed(1).replace('.', ',') + '%' : ''; }
+function donut(items, sel, act, cTop, cSub, cSub2) {
+  const tot = items.reduce((a, x) => a + x.v, 0) || 1, R = 74, C = 2 * Math.PI * R; let off = 0;
+  let h = '<svg viewBox="0 0 200 200" style="width:100%;max-width:290px;display:block;margin:0 auto 8px">';
+  if (!items.length) h += '<circle cx="100" cy="100" r="' + R + '" fill="none" stroke="var(--line2)" stroke-width="24"/>';
+  items.forEach(x => { const len = x.v / tot * C, on = !sel || sel === x.k; h += '<circle data-a="' + act + '" data-v="' + esc(x.k) + '" cx="100" cy="100" r="' + R + '" fill="none" stroke="' + x.c + '" stroke-width="' + (sel === x.k ? 31 : 24) + '" stroke-dasharray="' + Math.max(len - (items.length > 1 ? 1.5 : 0), 0.6) + ' ' + C + '" stroke-dashoffset="' + (-off) + '" transform="rotate(-90 100 100)" style="opacity:' + (on ? 1 : 0.28) + ';cursor:pointer"/>'; off += len; });
+  const cut = s => { s = String(s || ''); return esc(s.length > 24 ? s.slice(0, 23) + '…' : s); };
+  return h + '<text x="100" y="' + (cSub2 ? 95 : 100) + '" text-anchor="middle" font-size="15" font-weight="700" fill="var(--fg)">' + esc(cTop) + '</text><text x="100" y="' + (cSub2 ? 111 : 116) + '" text-anchor="middle" font-size="9" fill="var(--mut)">' + cut(cSub) + '</text>' + (cSub2 ? '<text x="100" y="124" text-anchor="middle" font-size="8.5" fill="var(--mut)">' + cut(cSub2) + '</text>' : '') + '</svg>';
+}
+function lst(items, sel, act, tot) {
+  return '<div class="card">' + items.map(x => '<button class="row" data-a="' + act + '" data-v="' + esc(x.k) + '" style="opacity:' + (!sel || sel === x.k ? 1 : 0.45) + '"><div class="l"><div class="t"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + x.c + ';margin-right:8px"></span>' + esc(x.l) + '</div><div class="s">' + pctF(x.v, tot) + (x.s ? ' · ' + esc(x.s) : '') + '</div></div><div class="v">' + money(x.v) + '</div></button>').join('') + '</div>';
+}
+function linha(meses, serie, sel, act) {
+  const W = 300, H = 130, pl = 14, pr = 14, pt = 12, pb = 20, n = serie.length, mx = Math.max.apply(null, serie.concat([0])), mn = Math.min.apply(null, serie.concat([0])), sp = (mx - mn) || 1;
+  const X = i => pl + (n < 2 ? (W - pl - pr) / 2 : i * (W - pl - pr) / (n - 1)), Y = v => pt + (mx - v) / sp * (H - pt - pb);
+  let h = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">';
+  if (mn < 0) h += '<line x1="0" x2="' + W + '" y1="' + Y(0) + '" y2="' + Y(0) + '" stroke="var(--line2)" stroke-dasharray="3 3"/>';
+  h += '<polyline fill="none" stroke="var(--c1)" stroke-width="2.2" stroke-linejoin="round" points="' + serie.map((v, i) => X(i) + ',' + Y(v)).join(' ') + '"/>';
+  serie.forEach((v, i) => {
+    h += '<circle cx="' + X(i) + '" cy="' + Y(v) + '" r="' + (sel === i ? 5 : 2.6) + '" fill="' + (sel === i ? 'var(--fg)' : 'var(--c1)') + '"/>';
+    h += '<text x="' + X(i) + '" y="' + (H - 5) + '" font-size="8" text-anchor="middle" fill="' + (sel === i ? 'var(--fg)' : 'var(--mut)') + '">' + MES[+meses[i].slice(5, 7) - 1].slice(0, 3) + '</text>';
+    h += '<rect data-a="' + act + '" data-v="' + i + '" x="' + (X(i) - (W - pl - pr) / Math.max(n - 1, 1) / 2) + '" y="0" width="' + ((W - pl - pr) / Math.max(n - 1, 1)) + '" height="' + H + '" fill="transparent" style="cursor:pointer"/>';
+  });
+  return h + '</svg>';
+}
+function vContas() {
+  const d = S.d; let h = '<div class="top"><h1>Análises</h1>' + eye() + '</div>' + aSeg();
+  if (!d || !d.contas) return h + '<div class="loading">Carregando…</div>';
+  const cts = d.contas.filter(c => !c.ehCartao), cds = d.contas.filter(c => c.ehCartao);
+  const ativo = cts.reduce((a, c) => a + c.saldo, 0), divida = cds.reduce((a, c) => a + Math.max(0, -c.saldo), 0), liq = ativo - divida, pa = ativo + divida > 0 ? Math.max(0, ativo) / (Math.max(0, ativo) + divida) * 100 : 100;
+  h += '<div class="kpis"><div><small>Patrimônio líquido</small><b>' + money(liq) + '</b></div></div>';
+  h += '<div style="display:flex;height:12px;border-radius:6px;overflow:hidden;margin:6px 0 6px;background:var(--line)"><div style="width:' + pa + '%;background:var(--c1)"></div><div style="flex:1;background:var(--neg)"></div></div>';
+  h += '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--mut);margin-bottom:6px"><span>Em contas ' + money(ativo) + '</span><span>Faturas ' + money(divida) + '</span></div>';
+  const modo = S.cModo || 'conta'; let its;
+  if (modo === 'banco') { const g = {}; cts.forEach(c => { g[c.banco] = (g[c.banco] || 0) + c.saldo; }); its = Object.keys(g).map(b => ({ k: 'b:' + b, l: b, v: g[b] })); }
+  else its = cts.map(c => ({ k: 'c:' + c.banco + '|' + c.conta, l: c.conta, s: c.banco, v: c.saldo }));
+  its = its.filter(x => x.v > 0.005).sort((a, b) => b.v - a.v); its.forEach((x, i) => { x.c = PAL[i % PAL.length]; });
+  const tot = its.reduce((a, x) => a + x.v, 0), sel = its.some(x => x.k === S.cSel) ? S.cSel : null, sx = its.find(x => x.k === sel);
+  h += '<h2>Onde está meu dinheiro</h2><div style="display:flex;gap:4px;background:var(--surf);border-radius:12px;padding:4px;margin:0 0 12px">' + pill('cmodo', 'conta', 'Por conta', modo === 'conta') + pill('cmodo', 'banco', 'Por banco', modo === 'banco') + '</div>';
+  h += donut(its, sel, 'csel', money(sx ? sx.v : tot), sx ? sx.l : 'Total em contas', sx ? (sx.s ? sx.s + ' · ' : '') + pctF(sx.v, tot) : '') + lst(its, sel, 'csel', tot);
+  if (d.meses && d.meses.length) {
+    const se = d.meses.map(() => 0);
+    d.contas.forEach(c => { const ok = !sel ? true : sel.indexOf('b:') === 0 ? (!c.ehCartao && c.banco === sel.slice(2)) : ('c:' + c.banco + '|' + c.conta) === sel; if (ok) c.serie.forEach((v, i) => { se[i] += v; }); });
+    const pi = S.cPt != null && S.cPt < se.length ? S.cPt : se.length - 1, ym = d.meses[pi];
+    h += '<h2>Evolução: ' + esc(sx ? sx.l : 'patrimônio líquido') + '</h2><div class="card" style="padding:12px 12px 6px"><div style="font-size:13px;color:var(--mut)">Fim de ' + MES[+ym.slice(5, 7) - 1].toLowerCase() + ' de ' + ym.slice(0, 4) + (pi === se.length - 1 ? ' (até hoje)' : '') + '</div><div style="font-size:20px;font-weight:700;margin:2px 0 6px">' + money(se[pi]) + '</div>' + linha(d.meses, se, pi, 'cpt') + '</div>';
+  }
+  if (cds.length) {
+    const cc = cds.find(c => 'k:' + c.banco + '|' + c.conta === S.cCard);
+    h += '<h2>Cartões de crédito</h2>';
+    if (!cc) {
+      const ci = cds.map((c, i) => ({ k: 'k:' + c.banco + '|' + c.conta, l: c.banco, s: 'fecha ' + dm(c.fecha), v: Math.max(0, -c.saldo), c: PAL[i % PAL.length] })).filter(x => x.v > 0.005);
+      h += donut(ci, null, 'ccard', money(divida), 'Faturas abertas', '') + '<div style="text-align:center;font-size:12px;color:var(--mut);margin:0 0 10px">Toque num cartão para ver as categorias</div>' + lst(ci, null, 'ccard', divida);
+    } else {
+      const ci = (cc.cats || []).map((x, i) => ({ k: x.grupo + '|' + x.cat, l: x.cat, s: x.grupo, v: x.valor, c: PAL[i % PAL.length] }));
+      const tc = ci.reduce((a, x) => a + x.v, 0), sc = ci.some(x => x.k === S.cCat) ? S.cCat : null, xx = ci.find(x => x.k === sc);
+      h += '<button class="btn sec" data-a="ccard" data-v="" style="margin:0 0 12px">‹ Voltar aos cartões</button>';
+      h += donut(ci, sc, 'ccat', money(xx ? xx.v : tc), xx ? xx.l : cc.banco, xx ? pctF(xx.v, tc) : 'fecha ' + dm(cc.fecha));
+      h += '<div style="text-align:center;font-size:12px;color:var(--mut);margin:0 0 10px">Compras depois de ' + dm(cc.ini) + ' até ' + dm(cc.fecha) + '</div>' + (ci.length ? lst(ci, sc, 'ccat', tc) : '<div class="loading">Sem compras neste ciclo.</div>');
+    }
+    const yms = Array.from(new Set([].concat.apply([], cds.map(c => (c.faturas || []).map(f => f.ym))))).sort().slice(-12);
+    if (yms.length) {
+      const bs = cds.map((c, j) => { const m = {}; (c.faturas || []).forEach(f => { m[f.ym] = f; }); return { l: c.banco, c: PAL[j % PAL.length], m }; });
+      const W = 300, H = 130, pb = 18, n = yms.length, gw = W / n, k = bs.length, bw = Math.min(12, (gw - 6) / k);
+      let mx = 1; bs.forEach(b => yms.forEach(y => { if (b.m[y] && b.m[y].valor > mx) mx = b.m[y].valor; }));
+      const sb = S.cBar, sp = sb ? sb.split('|') : null, sf = sp && bs[+sp[0]] ? bs[+sp[0]].m[sp[1]] : null;
+      let g = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">';
+      yms.forEach((y, i) => {
+        bs.forEach((b, j) => {
+          const f = b.m[y]; if (!f) return;
+          const v = Math.max(0, f.valor), bh = Math.max(1, v / mx * (H - pb - 8)), x = i * gw + (gw - k * bw) / 2 + j * bw, key = j + '|' + y;
+          g += '<rect x="' + x + '" y="' + (H - pb - bh) + '" width="' + (bw - 1.5) + '" height="' + bh + '" rx="2" fill="' + b.c + '" style="opacity:' + (sf ? (sb === key ? 1 : 0.3) : (f.aberta ? 0.55 : 1)) + '"/>';
+          g += '<rect data-a="cbar" data-v="' + key + '" x="' + x + '" y="0" width="' + bw + '" height="' + (H - pb) + '" fill="transparent" style="cursor:pointer"/>';
+        });
+        g += '<text x="' + (i * gw + gw / 2) + '" y="' + (H - 5) + '" font-size="8" text-anchor="middle" fill="var(--mut)">' + MES[+y.slice(5, 7) - 1].slice(0, 3) + '</text>';
+      });
+      g += '</svg>';
+      h += '<h2>Faturas mês a mês</h2><div class="card" style="padding:12px 12px 8px"><div style="font-size:13px;color:var(--mut)">' + (sf ? esc(bs[+sp[0]].l) + ' · fatura de ' + MES[+sp[1].slice(5, 7) - 1].toLowerCase() + ' de ' + sp[1].slice(0, 4) + (sf.aberta ? ' (aberta)' : '') : 'Toque numa barra para ver o valor') + '</div><div style="font-size:20px;font-weight:700;margin:2px 0 6px">' + (sf ? money(sf.valor) : '&nbsp;') + '</div>' + g;
+      h += '<div style="display:flex;gap:14px;font-size:12px;color:var(--mut);margin-top:6px">' + bs.map(b => '<span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' + b.c + ';margin-right:5px"></span>' + esc(b.l) + '</span>').join('') + '<span style="margin-left:auto">mais clara = aberta</span></div></div>';
+    }
+  }
+  return h;
 }
 /* ---------- início ---------- */
 (async function () {
