@@ -517,15 +517,6 @@ const recent = () => { try { return Date.now() - Number(sessionStorage.getItem('
   document.addEventListener('touchstart', e => { y0 = (window.scrollY <= 0 && S.tela !== 'login' && S.tela !== 'lock' && !document.getElementById('ov').innerHTML) ? e.touches[0].clientY : null; }, { passive: true });
   document.addEventListener('touchend', e => { if (y0 !== null && e.changedTouches[0].clientY - y0 > 110) { S.fresh = true; toast('Atualizando…'); reload(); } y0 = null; }, { passive: true });
 })();
-/* ---------- início ---------- */
-(async function () {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
-  try { const c = document.createElement('canvas'); c.width = c.height = 180; const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 180, 180); x.strokeStyle = '#F5F5F5'; x.lineWidth = 5; x.beginPath(); x.arc(90, 90, 58, 0, 7); x.stroke(); x.fillStyle = '#F5F5F5'; x.font = 'bold 46px Arial'; x.textAlign = 'center'; x.fillText('R$', 90, 106); const l = document.createElement('link'); l.rel = 'apple-touch-icon'; l.href = c.toDataURL('image/png'); document.head.appendChild(l); } catch (e) { }
-  applyTheme();
-  if (!S.token) { S.tela = 'login'; return render(); }
-  if (ls('bio') && !recent()) { S.tela = 'lock'; render(); prefetch(); tentaBio(); setTimeout(tentaBio, 700); return; }
-  await abrir();
-})();
 
 function cget(k) { try { return JSON.parse(localStorage.getItem('akc_c_' + k)); } catch (e) { return null; } }
 function cset(k, v) { try { localStorage.setItem('akc_c_' + k, JSON.stringify(v)); } catch (e) { } }
@@ -582,6 +573,15 @@ async function delItem(r) {
   if (r.tipo === 'Interno') { const par = S.itens.find(x => x.id !== r.id && x.tipo === 'Interno' && x.data === r.data && x.desc === r.desc && Math.abs(x.valor + r.valor) < 0.005); if (par) ids.push(par.id); }
   closeSheet(); toast('Excluindo…'); try { await api('excluir', { ids }); toast('Excluído.'); reload(); } catch (e) { toast(e.message); }
 }
+/* ---------- início ---------- */
+(async function () {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+  try { const c = document.createElement('canvas'); c.width = c.height = 180; const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 180, 180); x.strokeStyle = '#F5F5F5'; x.lineWidth = 5; x.beginPath(); x.arc(90, 90, 58, 0, 7); x.stroke(); x.fillStyle = '#F5F5F5'; x.font = 'bold 46px Arial'; x.textAlign = 'center'; x.fillText('R$', 90, 106); const l = document.createElement('link'); l.rel = 'apple-touch-icon'; l.href = c.toDataURL('image/png'); document.head.appendChild(l); } catch (e) { }
+  applyTheme();
+  if (!S.token) { S.tela = 'login'; return render(); }
+  if (ls('bio') && !recent()) { S.tela = 'lock'; render(); prefetch(); tentaBio(); setTimeout(tentaBio, 700); return; }
+  await abrir();
+})();
 </script>
 </body>
 </html>
