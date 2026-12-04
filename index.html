@@ -215,7 +215,8 @@ function vInicio() {
   h += d.previstos.length ? '<div class="card">' + d.previstos.map(p => '<div class="row"><div class="l"><div class="t">' + esc(p.nome) + '</div><div class="s">dia ' + dm(p.data) + '</div></div><div class="v">' + money(p.valor) + '</div></div>').join('') +
     '<div class="row"><div class="l"><div class="t">Total previsto</div></div><div class="v">' + money(d.totalPrev) + '</div></div></div>' : '<div class="sub">Nenhum fixo previsto até o fechamento.</div>';
   h += '<h2>Faturas abertas</h2><div class="card">' + d.faturas.map(f => '<div class="row"><div class="l"><div class="t">' + esc(f.banco + ' — ' + f.conta) + '</div><div class="s">fecha em ' + dm(f.fecha) + '</div></div><div class="v">' + money(f.aberta) + '</div></div>').join('') + '</div>';
-  if (d.media) h += '<div class="sub" style="margin-top:8px">Média das faturas: ' + money(d.media) + ' (só informativo)</div>';
+  if (d.medFat && d.medFat.length) { const p = mPer(); h += '<div class="sub" style="margin-top:8px">Média das faturas (' + p + ' meses): ' + d.medFat.map(c => { const r = medF(c.faturas, p); return esc(c.banco) + ' ' + money(r.m) + (r.n < p ? ' (' + r.n + ' faturas)' : ''); }).join(' · ') + '</div>'; }
+  else if (d.media) h += '<div class="sub" style="margin-top:8px">Média das faturas: ' + money(d.media) + ' (só informativo)</div>';
   h += '<h2>Saldos</h2><div class="card"><div class="row"><div class="l"><div class="t">Conta corrente BB</div></div><div class="v">' + money(d.saldos.contaCorrente) + '</div></div>' +
     '<div class="row"><div class="l"><div class="t">Cofrinhos</div></div><div class="v">' + money(d.saldos.cofrinhos) + '</div></div>' +
     '<div class="row"><div class="l"><div class="t">Aplicado</div></div><div class="v">' + money(d.saldos.aplicado) + '</div></div></div>';
@@ -432,6 +433,7 @@ document.addEventListener('click', async ev => {
   if (a === 'cpt') { S.cPt = +v; return render(); }
   if (a === 'ccard') { S.cCard = v || null; S.cCat = null; return render(); }
   if (a === 'ccat') { S.cCat = S.cCat === v ? null : v; return render(); }
+  if (a === 'mper') { ls('mper', v); return render(); }
   if (a === 'cbar') { S.cBar = S.cBar === v ? null : v; return render(); }
   if (a === 'lancar') return lancar();
   if (a === 'ltipo') { readL(); S.L.tipo = v; fixCat(); return drawL(); }
@@ -611,6 +613,8 @@ function linha(meses, serie, sel, act) {
   });
   return h + '</svg>';
 }
+function mPer() { return +(ls('mper') || 12); }
+function medF(fats, per) { const fe = (fats || []).filter(f => !f.aberta && !f.parcial).slice(-per); return { m: fe.length ? fe.reduce((a, f) => a + f.valor, 0) / fe.length : 0, n: fe.length }; }
 function vContas() {
   const d = S.d; let h = '<div class="top"><h1>Análises</h1>' + eye() + '</div>' + aSeg();
   if (!d || !d.contas) return h + '<div class="loading">Carregando…</div>';
@@ -661,9 +665,11 @@ function vContas() {
         });
         g += '<text x="' + (i * gw + gw / 2) + '" y="' + (H - 5) + '" font-size="8" text-anchor="middle" fill="var(--mut)">' + MES[+y.slice(5, 7) - 1].slice(0, 3) + '</text>';
       });
+      const per = mPer(), meds = cds.map(c => medF(c.faturas, per));
+      meds.forEach((r, j) => { if (r.n) { const yy = H - pb - Math.max(1, r.m / mx * (H - pb - 8)); g += '<line x1="0" x2="' + W + '" y1="' + yy + '" y2="' + yy + '" stroke="' + bs[j].c + '" stroke-width="1.2" stroke-dasharray="4 3" style="pointer-events:none"/>'; } });
       g += '</svg>';
-      h += '<h2>Faturas mês a mês</h2><div class="card" style="padding:12px 12px 8px"><div style="font-size:13px;color:var(--mut)">' + (sf ? esc(bs[+sp[0]].l) + ' · fatura de ' + MES[+sp[1].slice(5, 7) - 1].toLowerCase() + ' de ' + sp[1].slice(0, 4) + (sf.aberta ? ' (aberta)' : '') : 'Toque numa barra para ver o valor') + '</div><div style="font-size:20px;font-weight:700;margin:2px 0 6px">' + (sf ? money(sf.valor) : '&nbsp;') + '</div>' + g;
-      h += '<div style="display:flex;gap:14px;font-size:12px;color:var(--mut);margin-top:6px">' + bs.map(b => '<span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' + b.c + ';margin-right:5px"></span>' + esc(b.l) + '</span>').join('') + '<span style="margin-left:auto">mais clara = aberta</span></div></div>';
+      h += '<h2>Faturas mês a mês</h2><div style="display:flex;gap:4px;background:var(--surf);border-radius:12px;padding:4px;margin:0 0 10px">' + [3, 6, 12].map(p => pill('mper', p, p + ' meses', per === p)).join('') + '</div><div class="card" style="padding:12px 12px 8px"><div style="font-size:13px;color:var(--mut)">' + (sf ? esc(bs[+sp[0]].l) + ' · fatura de ' + MES[+sp[1].slice(5, 7) - 1].toLowerCase() + ' de ' + sp[1].slice(0, 4) + (sf.aberta ? ' (aberta)' : '') : 'Toque numa barra para ver o valor') + '</div><div style="font-size:20px;font-weight:700;margin:2px 0 6px">' + (sf ? money(sf.valor) : '&nbsp;') + '</div>' + g;
+      h += '<div style="display:flex;gap:14px;font-size:12px;color:var(--mut);margin-top:6px">' + bs.map(b => '<span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' + b.c + ';margin-right:5px"></span>' + esc(b.l) + '</span>').join('') + '<span style="margin-left:auto">mais clara = aberta</span></div>' + '<div style="font-size:13px;margin-top:10px;line-height:1.7">' + bs.map((b, j) => '<div style="display:flex;justify-content:space-between;gap:8px"><span><span style="display:inline-block;width:14px;border-top:2px dashed ' + b.c + ';margin-right:6px;vertical-align:middle"></span>Média ' + esc(b.l) + '</span><span><b>' + money(meds[j].m) + '</b> <span style="color:var(--mut);font-size:12px">' + meds[j].n + (meds[j].n === 1 ? ' fatura' : ' faturas') + '</span></span></div>').join('') + '<div style="font-size:11px;color:var(--mut);margin-top:4px">Só faturas fechadas entram na média; a aberta fica de fora.</div></div></div>';
     }
   }
   return h;
