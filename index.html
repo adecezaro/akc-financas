@@ -114,12 +114,230 @@ html,body{overscroll-behavior-y:contain}
 <div id="cf"></div>
 <div id="toast"></div>
 <script>
+/* AKC Finanças - motor de cálculo (porte fiel do servidor antigo, Código.gs). Funções puras: recebem os dados em memória. */
+(function (root) {
+  'use strict';
+  var BASE_BANCO = 'Banco do Brasil', BASE_CONTA = 'Cartão de Crédito';
+  function norm_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim(); }
+  function num_(v) {
+    if (typeof v === 'number') return v;
+    var s = String(v == null ? '' : v).replace(/[^0-9,.\-]/g, '');
+    if (s === '') return 0;
+    if (s.indexOf(',') >= 0) s = s.replace(/\./g, '').replace(',', '.');
+    var n = parseFloat(s); return isNaN(n) ? 0 : n;
+  }
+  function r2_(n) { return Math.round(n * 100) / 100; }
+  function P_(iso) { var p = iso.split('-'); return { y: +p[0], m: +p[1], d: +p[2] }; }
+  function iso_(y, m, d) { return y + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2); }
+  function dim_(y, m) { return new Date(y, m, 0).getDate(); }
+  function dias_(a, b) { var x = P_(a), y = P_(b); return Math.round((Date.UTC(y.y, y.m - 1, y.d) - Date.UTC(x.y, x.m - 1, x.d)) / 86400000); }
+  function addMes_(y, m, k) { var t = y * 12 + (m - 1) + k; return { y: Math.floor(t / 12), m: (t % 12) + 1 }; }
+  function hojeSP_() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+
+  /* D = { L: lançamentos [{id,data,desc,valor,banco,conta,tipo,grupo,cat,parcela,obs}], C: contas, K: categorias, X: fixos, prefs, base, fech } */
+  function make(D, hojeFn) {
+    var hoje_ = hojeFn || hojeSP_;
+    function lanc_() { return D.L; }
+    function cats_() { return D.K.map(function (r) { return { grupo: r.grupo, cat: r.cat, nat: r.nat }; }); }
+    function contas_() {
+      return D.C.map(function (r) { return { banco: r.banco, conta: r.conta, tipo: r.tipo, dia: (r.dia === '' || r.dia == null) ? null : num_(r.dia), ehCartao: String(r.tipo).indexOf('Cartão') === 0 }; });
+    }
+    function fixos_() {
+      return D.X.map(function (r) { return { linha: r.ordem, nome: r.nome, banco: r.banco, conta: r.conta, dia: (r.dia === '' || r.dia == null) ? null : num_(r.dia), valor: num_(r.valor), obs: r.obs || '' }; });
+    }
+    function prefs_() { return D.prefs || {}; }
+    function fechOv_() { var o = {}, m = (D.fech && D.fech.porMes) || {}; Object.keys(m).forEach(function (k) { o[k] = num_(m[k]); }); return o; }
+    function baseValor_() { return num_((D.base && D.base.valor) || 0); }
+    function fechDia_(c, y, m, ov) {
+      var k = c.banco + '|' + c.conta + '|' + y + '-' + ('0' + m).slice(-2);
+      var d = ov[k] !== undefined ? ov[k] : c.dia;
+      if (!d) d = 28;
+      return Math.min(d, dim_(y, m));
+    }
+    function proxFech_(c, hoje, ov) {
+      var t = P_(hoje), d = fechDia_(c, t.y, t.m, ov);
+      if (t.d <= d) return iso_(t.y, t.m, d);
+      var n = addMes_(t.y, t.m, 1);
+      return iso_(n.y, n.m, fechDia_(c, n.y, n.m, ov));
+    }
+    function saldoConta_(L, banco, conta) {
+      var s = 0;
+      L.forEach(function (r) { if (r.banco === banco && r.conta === conta) s += r.valor; });
+      return r2_(s);
+    }
+    function init_() {
+      var L = lanc_(), last = {}, cnt = {};
+      L.forEach(function (r) {
+        if (r.tipo !== 'Despesa') return;
+        var k = norm_(r.desc); cnt[k] = (cnt[k] || 0) + 1;
+        last[k] = { desc: r.desc, grupo: r.grupo, cat: r.cat, banco: r.banco, conta: r.conta, valor: Math.abs(r.valor) };
+      });
+      var ks = Object.keys(last).sort(function (a, b) { return cnt[b] - cnt[a]; });
+      var sug = ks.slice(0, 500).map(function (k) { var o = last[k]; o.usos = cnt[k]; return o; });
+      return { cats: cats_(), contas: contas_(), sug: sug, atalhos: sug.slice(0, 12), hoje: hoje_() };
+    }
+    function inicio_() {
+      var L = lanc_(), C = contas_(), F = fixos_(), pf = prefs_(), ov = fechOv_(), h = hoje_();
+      var card = C.filter(function (c) { return c.banco === BASE_BANCO && c.conta === BASE_CONTA; })[0];
+      var fech = proxFech_(card, h, ov), dias = dias_(h, fech) + 1;
+      var devida = -saldoConta_(L, BASE_BANCO, BASE_CONTA);
+      var ccBB = saldoConta_(L, BASE_BANCO, 'Conta Corrente');
+      var base = pf.baseTipo === 'saldo' ? r2_(ccBB + num_(pf.baseAjuste || 0)) : baseValor_();
+      var prev = [], fora = [], tot = 0, t = P_(h);
+      F.forEach(function (f) {
+        var item = { nome: f.nome, banco: f.banco, conta: f.conta, dia: f.dia, valor: f.valor };
+        if (f.banco === BASE_BANCO && f.conta === BASE_CONTA) {
+          if (!f.dia) return;
+          var dt = iso_(t.y, t.m, Math.min(f.dia, dim_(t.y, t.m)));
+          if (dt <= h) { var n = addMes_(t.y, t.m, 1); dt = iso_(n.y, n.m, Math.min(f.dia, dim_(n.y, n.m))); }
+          if (dt > h && dt < fech) { item.data = dt; prev.push(item); tot += f.valor; }
+          return;
+        }
+        fora.push(item);
+      });
+      prev.sort(function (a, b) { return a.data < b.data ? -1 : 1; });
+      var cof = 0;
+      C.forEach(function (c) { if (c.tipo === 'Cofrinho' && c.conta !== 'Aplicado') cof += saldoConta_(L, c.banco, c.conta); });
+      var faturas = C.filter(function (c) { return c.ehCartao; }).map(function (c) {
+        return { banco: c.banco, conta: c.conta, aberta: -saldoConta_(L, c.banco, c.conta), fecha: proxFech_(c, h, ov) };
+      });
+      var sobra = r2_(base - tot - devida);
+      return {
+        hoje: h, pode: r2_(sobra / dias), sobra: sobra, dias: dias, fecha: fech, base: r2_(base), baseTipo: pf.baseTipo || 'fixo',
+        devida: r2_(devida), previstos: prev, totalPrev: r2_(tot), fora: fora, faturas: faturas, media: num_(pf.mediaFatura), medFat: medFat_(L, C, h, ov),
+        pct: base > 0 ? Math.round(devida / base * 100) : 0,
+        saldos: { contaCorrente: ccBB, cofrinhos: r2_(cof), aplicado: saldoConta_(L, BASE_BANCO, 'Aplicado') }
+      };
+    }
+    function resumo_() {
+      var L = lanc_(), C = contas_(), h = hoje_(), ov = fechOv_();
+      return C.map(function (c) {
+        return { banco: c.banco, conta: c.conta, tipo: c.tipo, ehCartao: c.ehCartao, saldo: saldoConta_(L, c.banco, c.conta), fecha: c.ehCartao ? proxFech_(c, h, ov) : null };
+      });
+    }
+    function extrato_(d) {
+      var ym = d.ym || hoje_().slice(0, 7), dsp = 0, rec = 0;
+      var L = lanc_().filter(function (r) { return r.data.slice(0, 7) === ym; }).map(function (r) { return Object.assign({}, r); });
+      L.forEach(function (r) { if (r.tipo === 'Despesa') dsp += r.valor; else if (r.tipo === 'Receita') rec += r.valor; });
+      L.sort(function (a, b) { return a.data < b.data ? 1 : a.data > b.data ? -1 : b.id - a.id; });
+      return { ym: ym, despesas: r2_(-dsp), receitas: r2_(rec), itens: L };
+    }
+    function analises_(d) {
+      var ym = d.ym || hoje_().slice(0, 7), g = {}, tot = 0, ms = {};
+      lanc_().forEach(function (r) {
+        if (r.tipo !== 'Despesa') return;
+        var k = r.data.slice(0, 7); ms[k] = (ms[k] || 0) - r.valor;
+        if (k !== ym) return;
+        var v = -r.valor; tot += v;
+        var G = g[r.grupo] || (g[r.grupo] = { grupo: r.grupo, total: 0, c: {} });
+        G.total += v; G.c[r.cat] = (G.c[r.cat] || 0) + v;
+      });
+      var grupos = Object.keys(g).map(function (k) {
+        var G = g[k];
+        return { grupo: G.grupo, total: r2_(G.total), cats: Object.keys(G.c).map(function (c) { return { cat: c, total: r2_(G.c[c]) }; }).sort(function (a, b) { return b.total - a.total; }) };
+      }).sort(function (a, b) { return b.total - a.total; });
+      var p = P_(ym + '-01'), meses = [];
+      for (var i = 11; i >= 0; i--) { var m = addMes_(p.y, p.m, -i), k2 = m.y + '-' + ('0' + m.m).slice(-2); meses.push({ ym: k2, total: r2_(ms[k2] || 0) }); }
+      return { ym: ym, total: r2_(tot), grupos: grupos, meses: meses };
+    }
+    function config_() {
+      var pf = prefs_();
+      return { categorias: cats_(), contas: contas_(), fixos: fixos_(), fechOv: fechOv_(), base: { valor: baseValor_(), tipo: pf.baseTipo || 'fixo', ajuste: num_(pf.baseAjuste || 0), saldo: saldoConta_(lanc_(), BASE_BANCO, 'Conta Corrente') }, media: num_(pf.mediaFatura) };
+    }
+    function contasGraf_() {
+      var L = lanc_(), C = contas_(), h = hoje_(), ov = fechOv_(), t = P_(h);
+      var ini = L.reduce(function (a, r) { return r.data < a ? r.data : a; }, h), p0 = P_(ini), meses = [], y = p0.y, m = p0.m;
+      while (y * 12 + m <= t.y * 12 + t.m) { meses.push(y + '-' + ('0' + m).slice(-2)); var nx = addMes_(y, m, 1); y = nx.y; m = nx.m; }
+      if (meses.length > 24) meses = meses.slice(-24);
+      var idx = {}; C.forEach(function (c, i) { idx[c.banco + '|' + c.conta] = i; });
+      var mov = C.map(function () { return meses.map(function () { return 0; }); }), antes = C.map(function () { return 0; }), saldo = C.map(function () { return 0; });
+      L.forEach(function (r) {
+        if (r.data > h) return;
+        var i = idx[r.banco + '|' + r.conta]; if (i === undefined) return;
+        saldo[i] += r.valor;
+        var k = meses.indexOf(r.data.slice(0, 7));
+        if (k >= 0) mov[i][k] += r.valor; else antes[i] += r.valor;
+      });
+      var contas = C.map(function (c, i) {
+        var acc = antes[i], serie = mov[i].map(function (v) { acc += v; return r2_(acc); });
+        var o = { banco: c.banco, conta: c.conta, tipo: c.tipo, ehCartao: c.ehCartao, saldo: r2_(saldo[i]), serie: serie };
+        if (c.ehCartao) {
+          var fech = proxFech_(c, h, ov), pf = P_(fech), pm = addMes_(pf.y, pf.m, -1), ini2 = iso_(pm.y, pm.m, fechDia_(c, pm.y, pm.m, ov)), cat = {};
+          L.forEach(function (r) { if (r.banco === c.banco && r.conta === c.conta && r.tipo !== 'Interno' && r.data > ini2 && r.data <= fech) { var k = r.grupo + '|' + r.cat; cat[k] = (cat[k] || 0) - r.valor; } });
+          o.fecha = fech; o.ini = ini2;
+          o.cats = Object.keys(cat).map(function (k) { var p = k.split('|'); return { grupo: p[0], cat: p[1], valor: r2_(cat[k]) }; }).filter(function (x) { return x.valor > 0.004; }).sort(function (a, b) { return b.valor - a.valor; });
+          o.faturas = fatCartao_(L, c, h, ov, 12);
+        }
+        return o;
+      });
+      return { hoje: h, meses: meses, contas: contas };
+    }
+    function fatCartao_(L, c, h, ov, n) {
+      var fech = proxFech_(c, h, ov), pf = P_(fech), ini = null, fat = [];
+      L.forEach(function (r) { if (r.banco === c.banco && r.conta === c.conta && (!ini || r.data < ini)) ini = r.data; });
+      for (var j = n; j >= 0; j--) {
+        var a = addMes_(pf.y, pf.m, -j), b = addMes_(a.y, a.m, -1), fim = iso_(a.y, a.m, fechDia_(c, a.y, a.m, ov)), i3 = iso_(b.y, b.m, fechDia_(c, b.y, b.m, ov)), sm = 0;
+        L.forEach(function (r) { if (r.banco === c.banco && r.conta === c.conta && r.data > i3 && r.data <= fim && (r.tipo !== 'Interno' || r.valor < 0)) sm -= r.valor; });
+        fat.push({ ym: a.y + '-' + ('0' + a.m).slice(-2), valor: r2_(sm), aberta: j === 0, parcial: !ini || ini > i3 });
+      }
+      return fat;
+    }
+    function medFat_(L, C, h, ov) {
+      return C.filter(function (c) { return c.ehCartao; }).map(function (c) { return { banco: c.banco, conta: c.conta, faturas: fatCartao_(L, c, h, ov, 12) }; });
+    }
+    function temCat_(grupo, cat) { if (!cats_().some(function (c) { return c.grupo === grupo && c.cat === cat; })) throw new Error('Categoria não cadastrada: ' + grupo + ' / ' + cat); }
+    function temConta_(banco, conta) { if (!contas_().some(function (c) { return c.banco === banco && c.conta === conta; })) throw new Error('Conta não cadastrada: ' + banco + ' / ' + conta); }
+    /* monta as linhas de um novo lançamento (sem ids): [data, desc, valor, banco, conta, tipo, grupo, cat, parcela, obs] */
+    function salvarLinhas_(o) {
+      var tipo = o.tipo, valor = r2_(Math.abs(num_(o.valor)));
+      if (!(valor > 0)) throw new Error('Informe um valor maior que zero.');
+      var data = o.data || hoje_();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) throw new Error('Data inválida.');
+      var desc = String(o.desc || '').trim(), obs = String(o.obs || ''), rows = [];
+      if (tipo === 'Transferencia') {
+        desc = desc || 'Transferência';
+        temConta_(o.deBanco, o.deConta); temConta_(o.paraBanco, o.paraConta);
+        if (o.deBanco === o.paraBanco && o.deConta === o.paraConta) throw new Error('Origem e destino são iguais.');
+        rows.push([data, desc, -valor, o.deBanco, o.deConta, 'Interno', 'Interno', 'Movimentações internas', '', obs]);
+        rows.push([data, desc, valor, o.paraBanco, o.paraConta, 'Interno', 'Interno', 'Movimentações internas', '', obs]);
+      } else if (tipo === 'Despesa' || tipo === 'Receita') {
+        if (!desc) throw new Error('Informe a descrição.');
+        temCat_(o.grupo, o.cat); temConta_(o.banco, o.conta);
+        var n = tipo === 'Despesa' ? Math.min(Math.max(parseInt(o.parcelas, 10) || 1, 1), 48) : 1;
+        var sinal = tipo === 'Despesa' ? -1 : 1, p = r2_(valor / n), acum = 0;
+        for (var i = 0; i < n; i++) {
+          var v = i < n - 1 ? p : r2_(valor - acum); acum = r2_(acum + v);
+          var dt = data;
+          if (i > 0) { var q = P_(data), mm = addMes_(q.y, q.m, i); dt = iso_(mm.y, mm.m, Math.min(q.d, dim_(mm.y, mm.m))); }
+          rows.push([dt, desc, sinal * v, o.banco, o.conta, tipo, o.grupo, o.cat, n > 1 ? (i + 1) + '/' + n : '', obs]);
+        }
+      } else throw new Error('Tipo inválido.');
+      return rows;
+    }
+    function atualizarCampos_(d) {
+      var r = lanc_().filter(function (x) { return x.id === Number(d.id); })[0];
+      if (!r) throw new Error('Lançamento não encontrado.');
+      if (r.tipo === 'Interno') throw new Error('Transferências só podem ser excluídas.');
+      var o = d.dados || {}, valor = r2_(Math.abs(num_(o.valor)));
+      if (!(valor > 0)) throw new Error('Informe um valor maior que zero.');
+      if (o.tipo !== 'Despesa' && o.tipo !== 'Receita') throw new Error('Tipo inválido.');
+      temCat_(o.grupo, o.cat); temConta_(o.banco, o.conta);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(o.data || '')) throw new Error('Data inválida.');
+      return { id: r.id, data: o.data, desc: String(o.desc || '').trim(), valor: (o.tipo === 'Despesa' ? -1 : 1) * valor, banco: o.banco, conta: o.conta, tipo: o.tipo, grupo: o.grupo, cat: o.cat, parcela: r.parcela, obs: String(o.obs || '') };
+    }
+    return { hoje_: hoje_, init: init_, inicio: inicio_, resumo: resumo_, extrato: extrato_, analises: analises_, config: config_, contas: contasGraf_, salvarLinhas: salvarLinhas_, atualizarCampos: atualizarCampos_, cats: cats_, contasLista: contas_, fixos: fixos_, fechOv: fechOv_, num: num_, r2: r2_, P: P_, dim: dim_, norm: norm_ };
+  }
+  var api = { make: make, num: num_, r2: r2_ };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.AKCcalc = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
 'use strict';
-const API = 'https://script.google.com/macros/s/AKfycbzFPsnspOiyKDMIS2QAYxfZlCdheqFNtHk3SVKMh9w7Iaxkpqqo43N4o-jwa5WM3oDh/exec';
 const LOGO = 'data:image/png;base64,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';
 const $ = s => document.querySelector(s);
 function ls(k, v) { try { if (v === undefined) return localStorage.getItem('akc_' + k); if (v === null) localStorage.removeItem('akc_' + k); else localStorage.setItem('akc_' + k, v); } catch (e) { return null; } }
-const S = { tela: 'inicio', sub: null, hide: ls('hide') === '1', tema: ls('tema') || 'dark', token: ls('tok') || (() => { try { return sessionStorage.getItem('akc_stok') || ''; } catch (e) { return ''; } })(), init: null, d: null, ym: null, ymA: null, L: null, open: {}, busy: false };
+const S = { tela: 'inicio', sub: null, hide: ls('hide') === '1', tema: ls('tema') || 'dark', token: '', init: null, d: null, ym: null, ymA: null, L: null, open: {}, busy: false };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const DSEM = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
@@ -143,15 +361,136 @@ const ck = c => c.banco + '|' + c.conta;
 function applyTheme() { document.documentElement.className = S.tema; document.querySelector('meta[name=theme-color]').content = S.tema === 'dark' ? '#000000' : '#ffffff'; }
 function toast(t) { const e = $('#toast'); e.innerHTML = '<div class="toast">' + esc(t) + '</div>'; clearTimeout(toast.t); toast.t = setTimeout(() => e.innerHTML = '', 2600); }
 
-async function api(acao, dados) {
-  let r;
-  try { r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ acao, senha: S.token, dados: dados || {} }) }); }
-  catch (e) { throw new Error('Sem conexão com o servidor.'); }
-  let j; try { j = await r.json(); } catch (e) { throw new Error('Resposta inválida do servidor.'); }
-  if (!j.ok) { if (j.erro === 'senha') { sair(true); throw new Error('Senha incorreta.'); } throw new Error(j.erro || 'Erro.'); }
-  return j.dados;
+/* ---------- Firebase: login Google + dados em tempo real (Firestore) ---------- */
+const FBCFG = { apiKey: 'AIzaSyAdlcBW7zdo7d2z2EeVmQZxd7p3tbCzdK8', authDomain: 'akc-financas.firebaseapp.com', projectId: 'akc-financas', storageBucket: 'akc-financas.firebasestorage.app', messagingSenderId: '1019760504049', appId: '1:1019760504049:web:cecb36a740590fe6ce0d50' };
+const ALLOWED = 'adecezaro@gmail.com';
+const SDK = 'https://www.gstatic.com/firebasejs/11.0.2/';
+const FB = {};
+const DB = { L: [], K: [], C: [], X: [], prefs: {}, base: {}, fech: {} };
+const ENG = AKCcalc.make(DB);
+let dataOk = false, dataWait = null, unsubs = [], liveT = null;
+function sdk() {
+  if (!FB.p) FB.p = Promise.all([import(SDK + 'firebase-app.js'), import(SDK + 'firebase-auth.js'), import(SDK + 'firebase-firestore.js')]).then(m => {
+    FB.A = m[1]; FB.F = m[2];
+    const app = m[0].initializeApp(FBCFG);
+    FB.auth = FB.A.getAuth(app);
+    FB.db = FB.F.initializeFirestore(app, { localCache: FB.F.persistentLocalCache({ tabManager: FB.F.persistentMultipleTabManager() }) });
+  });
+  return FB.p;
 }
-function sair(silencioso) { cclear(); try { sessionStorage.removeItem('akc_stok'); } catch (e) { } S.token = ''; ls('tok', null); S.init = null; S.tela = 'login'; closeSheet(); render(); if (!silencioso) toast('Você saiu.'); }
+const okUser = u => !!(u && u.email === ALLOWED && u.emailVerified);
+async function fbLogin() {
+  await sdk();
+  const p = new FB.A.GoogleAuthProvider(); p.setCustomParameters({ login_hint: ALLOWED, prompt: 'select_account' });
+  try { await FB.A.signInWithPopup(FB.auth, p); return 'ok'; }
+  catch (e) {
+    if (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment') { await FB.A.signInWithRedirect(FB.auth, p); return 'redirect'; }
+    if (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request') throw new Error('Login cancelado.');
+    throw new Error('Não foi possível entrar (' + (e.code || e.message) + ').');
+  }
+}
+function startData() {
+  if (dataWait) return dataWait;
+  const F = FB.F, db = FB.db, seen = {}; let done;
+  dataWait = new Promise(r => { done = r; });
+  const mark = k => { seen[k] = 1; if (!dataOk) { if (Object.keys(seen).length === 7) { dataOk = true; done(); } } else live(); };
+  const err = e => { console.error(e); toast('Erro ao ler os dados (' + (e.code || e.message) + ').'); };
+  const col = (nome, key, sort, naoVazio) => unsubs.push(F.onSnapshot(F.collection(db, nome), s => {
+    if (naoVazio && s.empty && s.metadata.fromCache) return;
+    DB[key] = s.docs.map(d => Object.assign({ _id: d.id }, d.data())).sort(sort); mark(nome);
+  }, err));
+  const dc = (path, key, nome) => unsubs.push(F.onSnapshot(F.doc(db, path[0], path[1]), s => { DB[key] = s.data() || {}; mark(nome); }, err));
+  col('lancamentos', 'L', (a, b) => a.id - b.id, true); col('categorias', 'K', (a, b) => a.ordem - b.ordem); col('contas', 'C', (a, b) => a.ordem - b.ordem); col('fixos', 'X', (a, b) => a.ordem - b.ordem);
+  dc(['config', 'base'], 'base', 'cbase'); dc(['config', 'prefs'], 'prefs', 'cprefs'); dc(['config', 'fechamentos'], 'fech', 'cfech');
+  return dataWait;
+}
+function stopData() { unsubs.forEach(f => { try { f(); } catch (e) { } }); unsubs = []; dataWait = null; dataOk = false; DB.L = []; DB.K = []; DB.C = []; DB.X = []; DB.prefs = {}; DB.base = {}; DB.fech = {}; }
+function live() {
+  clearTimeout(liveT);
+  liveT = setTimeout(async () => {
+    if (!S.token || S.tela === 'login' || S.tela === 'lock' || $('#ov').innerHTML) return;
+    try { S.init = await api('init'); load(); } catch (e) { }
+  }, 250);
+}
+const pad = (n, w) => String(n).padStart(w, '0');
+async function commit(b) {
+  let to;
+  const lim = new Promise((_, rej) => { to = setTimeout(() => { const e = new Error('Sem conexão: ficou guardado neste aparelho e será enviado quando a internet voltar. Não limpe os dados do navegador antes disso.'); e.pend = true; rej(e); }, 12000); });
+  try { await Promise.race([b.commit(), lim]); } finally { clearTimeout(to); }
+}
+const maxOrd = a => a.reduce((m, r) => Math.max(m, r.ordem || 0), 0);
+const WR = {
+  async salvar(d) {
+    const rows = ENG.salvarLinhas(d); let id = DB.L.reduce((m, r) => Math.max(m, r.id), 0); const b = FB.F.writeBatch(FB.db), ids = [];
+    rows.forEach(r => { id++; ids.push(id); b.set(FB.F.doc(FB.db, 'lancamentos', pad(id, 5)), { id, data: r[0], desc: r[1], valor: r[2], banco: r[3], conta: r[4], tipo: r[5], grupo: r[6], cat: r[7], parcela: r[8], obs: r[9] }); });
+    await commit(b); return { ids };
+  },
+  async atualizar(d) { const o = ENG.atualizarCampos(d), b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'lancamentos', pad(o.id, 5)), o); await commit(b); return { id: o.id }; },
+  async excluir(d) {
+    const ids = (d.ids || []).map(Number), rows = DB.L.filter(r => ids.indexOf(r.id) >= 0), b = FB.F.writeBatch(FB.db), ts = Date.now(), quando = new Date().toISOString();
+    rows.forEach(r => { const x = Object.assign({}, r); delete x._id; x.excluidoEm = quando; b.set(FB.F.doc(FB.db, 'lixeira', pad(r.id, 5) + '_' + ts), x); b.delete(FB.F.doc(FB.db, 'lancamentos', pad(r.id, 5))); });
+    if (rows.length) await commit(b); return { removidos: rows.length };
+  },
+  async catAdd(d) {
+    const g = String(d.grupo || '').trim(), c = String(d.cat || '').trim();
+    if (!g || !c) throw new Error('Informe o grupo e a categoria.');
+    if (DB.K.some(x => x.grupo === g && x.cat === c)) throw new Error('Essa categoria já existe.');
+    const o = maxOrd(DB.K) + 1, b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'categorias', pad(o, 3)), { grupo: g, cat: c, nat: d.nat || 'Despesa', ordem: o }); await commit(b); return {};
+  },
+  async catDel(d) { const r = DB.K.filter(x => x.grupo === d.grupo && x.cat === d.cat), b = FB.F.writeBatch(FB.db); r.forEach(x => b.delete(FB.F.doc(FB.db, 'categorias', x._id))); if (r.length) await commit(b); return {}; },
+  async contaAdd(d) {
+    const bn = String(d.banco || '').trim(), cn = String(d.conta || '').trim();
+    if (!bn || !cn) throw new Error('Informe o banco e o nome da conta.');
+    if (DB.C.some(x => x.banco === bn && x.conta === cn)) throw new Error('Essa conta já existe.');
+    const dia = (d.dia === '' || d.dia == null) ? null : Math.round(ENG.num(d.dia)), o = maxOrd(DB.C) + 1, b = FB.F.writeBatch(FB.db);
+    b.set(FB.F.doc(FB.db, 'contas', pad(o, 3)), { banco: bn, conta: cn, tipo: d.tipo || 'Conta corrente', dia: dia || null, ordem: o }); await commit(b); return {};
+  },
+  async contaDel(d) {
+    if (DB.L.some(r => r.banco === d.banco && r.conta === d.conta)) throw new Error('Esta conta tem lançamentos e não pode ser removida.');
+    const r = DB.C.filter(x => x.banco === d.banco && x.conta === d.conta), b = FB.F.writeBatch(FB.db); r.forEach(x => b.delete(FB.F.doc(FB.db, 'contas', x._id))); if (r.length) await commit(b); return {};
+  },
+  async fixoSave(d) {
+    const nome = String(d.nome || '').trim(); if (!nome) throw new Error('Informe o nome.');
+    const dia = (d.dia === '' || d.dia == null) ? null : Math.round(ENG.num(d.dia)), ex = d.linha ? DB.X.find(x => x.ordem === Number(d.linha)) : null;
+    const o = ex ? ex.ordem : maxOrd(DB.X) + 1, b = FB.F.writeBatch(FB.db);
+    b.set(FB.F.doc(FB.db, 'fixos', ex ? ex._id : pad(o, 3)), { nome, banco: d.banco, conta: d.conta, dia: dia || null, valor: ENG.num(d.valor), obs: String(d.obs || ''), ordem: o }); await commit(b); return {};
+  },
+  async fixoDel(d) { const ex = DB.X.find(x => x.ordem === Number(d.linha)); if (!ex) throw new Error('Fixo não encontrado.'); const b = FB.F.writeBatch(FB.db); b.delete(FB.F.doc(FB.db, 'fixos', ex._id)); await commit(b); return {}; },
+  async fechSet(d) {
+    const s = String(d.dia == null ? '' : d.dia).trim(); let n = null;
+    if (s !== '') { n = Math.round(ENG.num(s)); if (!(n >= 1 && n <= 31)) throw new Error('Dia inválido (1 a 31).'); }
+    const b = FB.F.writeBatch(FB.db);
+    if (!d.ym) { const c = DB.C.find(x => x.banco === d.banco && x.conta === d.conta); if (!c) throw new Error('Conta não encontrada.'); b.update(FB.F.doc(FB.db, 'contas', c._id), { dia: n }); }
+    else {
+      if (!/^\d{4}-\d{2}$/.test(d.ym)) throw new Error('Mês inválido.');
+      const m = Object.assign({}, (DB.fech && DB.fech.porMes) || {}), k = d.banco + '|' + d.conta + '|' + d.ym; if (n === null) delete m[k]; else m[k] = n;
+      b.set(FB.F.doc(FB.db, 'config', 'fechamentos'), { porMes: m });
+    }
+    await commit(b); return {};
+  },
+  async baseSet(d) {
+    const base = Object.assign({}, DB.base), pf = Object.assign({}, DB.prefs);
+    if (d.valor !== undefined) base.valor = ENG.num(d.valor);
+    if (d.tipo !== undefined) { if (d.tipo !== 'saldo' && d.tipo !== 'fixo') throw new Error('Tipo inválido.'); pf.baseTipo = d.tipo; base.tipo = d.tipo; }
+    if (d.ajuste !== undefined) { pf.baseAjuste = ENG.num(d.ajuste); base.ajuste = pf.baseAjuste; }
+    const b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'base'), base); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {};
+  },
+  async mediaSet(d) { const pf = Object.assign({}, DB.prefs, { mediaFatura: ENG.num(d.valor) }), b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {}; }
+};
+const RD = { login: () => ({}), init: () => ENG.init(), inicio: () => ENG.inicio(), boot: () => ({ init: ENG.init(), inicio: ENG.inicio() }), resumo: () => ENG.resumo(), extrato: d => ENG.extrato(d), analises: d => ENG.analises(d), config: () => ENG.config(), contas: () => ENG.contas() };
+async function api(acao, dados) {
+  if (!S.token) throw new Error('Entre com a sua conta Google.');
+  await startData();
+  dados = dados || {};
+  if (RD[acao]) return JSON.parse(JSON.stringify(RD[acao](dados)));
+  if (WR[acao]) return WR[acao](dados);
+  throw new Error('Ação desconhecida.');
+}
+function sair(silencioso) {
+  S.token = ''; S.init = null; S.tela = 'login'; closeSheet(); render(); if (!silencioso) toast('Você saiu.');
+  (async () => { try { stopData(); await sdk(); await FB.A.signOut(FB.auth); await FB.F.terminate(FB.db); await FB.F.clearIndexedDbPersistence(FB.db); } catch (e) { } location.reload(); })();
+}
+
 
 /* ---------- ícones ---------- */
 const IC = {
@@ -172,11 +511,9 @@ async function load() {
   else if (T === 'analises') { if (S.aTab === 'contas') acao = 'contas'; else { S.ymA = S.ymA || S.init.hoje.slice(0, 7); acao = 'analises'; dd = { ym: S.ymA }; } }
   else if (T === 'mais') { if (S.sub === 'resumo') acao = 'resumo'; else if (S.sub) acao = 'config'; }
   if (!acao) { S.d = {}; render(); return; }
-  const key = acao + JSON.stringify(dd || {}); S.ac = acao;
-  S.d = cget(key);
-  render();
+  S.ac = acao;
   try {
-    const n = await api(acao, S.fresh ? Object.assign({}, dd, { f: Date.now() }) : dd); S.fresh = false; cset(key, n);
+    const n = await api(acao, dd); S.fresh = false;
     if (S.tela === T && S.ac === acao) { S.d = n; render(); }
   } catch (e) { if (S.tela !== 'login' && !S.d) { $('#app').innerHTML = '<div class="loading">' + esc(e.message) + '<br><br><button class="btn sec" data-a="reload">Tentar de novo</button></div>'; } }
 }
@@ -197,11 +534,9 @@ const tb = (k, l) => '<button data-a="tab" data-v="' + k + '" class="' + (S.tela
 const eye = () => '<span style="display:flex;gap:2px"><button class="icobtn" data-a="refresh" aria-label="Atualizar"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button><button class="icobtn" data-a="eye" aria-label="Ocultar valores">' + ico(S.hide ? 'olhoX' : 'olho') + '</button></span>';
 
 const vBrand = () => '<div class="brand"><img class="lg" src="' + LOGO + '" alt=""><span class="cif">$</span></div>';
-function vLock() { return '<div class="center" style="align-items:center;text-align:center">' + vBrand() + '<div class="sub">Toque para desbloquear com a biometria do celular.</div><button class="btn" data-a="bio">Desbloquear</button><button class="link" data-a="usarsenha">Usar a senha</button></div>'; }
+function vLock() { return '<div class="center" style="align-items:center;text-align:center">' + vBrand() + '<div class="sub">Toque para desbloquear com a biometria do celular.</div><button class="btn" data-a="bio">Desbloquear</button><button class="link" data-a="usarsenha">Entrar com Google</button></div>'; }
 function vLogin() {
-  return '<div class="center"><div>' + vBrand() + '<div class="logo" style="margin-top:16px">AKC Finanças</div><div class="sub">Digite a senha do app para entrar.</div></div>' +
-    '<input id="pw" type="password" placeholder="Senha" autocomplete="current-password"><label class="chk"><input id="rem" type="checkbox" checked><span class="bx"></span>Manter conectado neste aparelho</label>' +
-    '<div class="err" id="lerr"></div><button class="btn" data-a="entrar">Entrar</button></div>';
+  return '<div class="center"><div>' + vBrand() + '<div class="logo" style="margin-top:16px">AKC Finanças</div><div class="sub">Entre com a sua conta Google para continuar.</div></div><div class="err" id="lerr"></div><button class="btn" data-a="entrar">Entrar com Google</button></div>';
 }
 
 function vInicio() {
@@ -389,7 +724,7 @@ async function salvarL(btn) {
     if (L.tipo === 'Transferencia') { const a = splitCk(L.de), b = splitCk(L.para); dados = { tipo: 'Transferencia', valor, desc: L.desc, data: L.data, obs: L.obs, deBanco: a.banco, deConta: a.conta, paraBanco: b.banco, paraConta: b.conta }; }
     else { const c = splitCk(L.conta); if (!L.desc.trim()) throw new Error('Informe a descrição.'); dados = { tipo: L.tipo, valor, desc: L.desc, grupo: L.grupo, cat: L.cat, banco: c.banco, conta: c.conta, data: L.data, obs: L.obs, parcelas: parseInt(L.parcelas, 10) || 1 }; ls('ultConta', L.conta); }
     btn.disabled = true; btn.textContent = 'Salvando…';
-    closeSheet(); toast('Salvando…'); const pr = L.id ? api('atualizar', { id: L.id, dados }) : api('salvar', dados); pr.then(() => { toast('Salvo.'); api('boot').then(b => { S.init = b.init; cset('init', b.init); }).catch(() => { }); if (S.tela !== 'login') reload(); }).catch(e => { toast('Não salvou: ' + e.message); }); return;
+    closeSheet(); toast('Salvando…'); const pr = L.id ? api('atualizar', { id: L.id, dados }) : api('salvar', dados); pr.then(() => { toast('Salvo.'); api('boot').then(b => { S.init = b.init; cset('init', b.init); }).catch(() => { }); if (S.tela !== 'login') reload(); }).catch(e => { toast(e.pend ? e.message : 'Não salvou: ' + e.message); }); return;
     closeSheet(); toast('Salvo.'); api('init').then(x => S.init = x).catch(() => { }); reload();
   } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Salvar'; }
 }
@@ -419,10 +754,14 @@ document.addEventListener('click', async ev => {
   if (a === 'refresh') { S.fresh = true; toast('Atualizando…'); reload(); return; }
   if (a === 'eye') { S.hide = !S.hide; ls('hide', S.hide ? '1' : '0'); return render(); }
   if (a === 'entrar') {
-    const pw = $('#pw').value, rem = $('#rem').checked; if (!pw) return;
-    t.disabled = true; t.textContent = 'Entrando…'; S.token = pw;
-    try { await api('login'); { const b = await api('boot'); S.init = b.init; cset('init', b.init); cset('inicio{}', b.inicio); } if (!ls('bio') && !ls('biooff')) { try { await ativarBio(); } catch (e) { } } if (rem || ls('bio')) ls('tok', pw); else ls('tok', null); try { sessionStorage.setItem('akc_stok', pw); } catch (e) { } S.tela = 'inicio'; load(); }
-    catch (e) { S.token = ''; if (S.tela === 'login') { const er = $('#lerr'); if (er) er.textContent = e.message; t.disabled = false; t.textContent = 'Entrar'; } }
+    t.disabled = true; t.textContent = 'Entrando…';
+    try {
+      if (await fbLogin() === 'redirect') return;
+      if (!okUser(FB.auth.currentUser)) { try { await FB.A.signOut(FB.auth); } catch (e) { } throw new Error('Esta conta Google não tem acesso ao app.'); }
+      S.token = 'fb'; touchAct();
+      if (!ls('bio') && !ls('biooff')) { try { await ativarBio(); } catch (e) { } }
+      await abrir();
+    } catch (e) { S.token = ''; if (S.tela === 'login') { const er = $('#lerr'); if (er) er.textContent = e.message; t.disabled = false; t.textContent = 'Entrar com Google'; } }
     return;
   }
   if (a === 'fopen') return fSheet(v);
@@ -443,7 +782,7 @@ document.addEventListener('click', async ev => {
   if (a === 'lexcluir') return delItem(S.itens.find(x => x.id === S.L.id));
   if (a === 'xdel') return delItem(S.itens.find(x => x.id === +v));
   if (a === 'bio') return tentaBio();
-  if (a === 'usarsenha') { ls('bio', null); ls('tok', null); S.token = ''; S.tela = 'login'; return render(); }
+  if (a === 'usarsenha') { ls('bio', null); return sair(true); }
   if (a === 'instalar') { if (S.inst) { S.inst.prompt(); S.inst = null; render(); } return; }
   if (a === 'biotog') {
     if (ls('bio')) { ls('bio', null); ls('biooff', '1'); toast('Biometria desativada.'); return render(); }
@@ -529,14 +868,14 @@ const recent = () => { try { return Date.now() - Number(sessionStorage.getItem('
   document.addEventListener('touchend', e => { if (y0 !== null && e.changedTouches[0].clientY - y0 > 110) { S.fresh = true; toast('Atualizando…'); reload(); } y0 = null; }, { passive: true });
 })();
 
-function cget(k) { try { return JSON.parse(localStorage.getItem('akc_c_' + k)); } catch (e) { return null; } }
-function cset(k, v) { try { localStorage.setItem('akc_c_' + k, JSON.stringify(v)); } catch (e) { } }
+function cget(k) { return null; }
+function cset(k, v) { }
 const cclear = () => { try { Object.keys(localStorage).filter(k => k.indexOf('akc_c_') === 0).forEach(k => localStorage.removeItem(k)); } catch (e) { } };
 const hojeLocal = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
-function prefetch() { api('boot').then(b => { cset('init', b.init); cset('inicio{}', b.inicio); }).catch(() => { }); }
+function prefetch() { startData().catch(() => { }); }
 async function abrir() {
   touchAct();
-  try { const ci = cget('init'), cd = cget('inicio{}'); if (ci && cd) { ci.hoje = hojeLocal(); S.init = ci; S.tela = 'inicio'; S.d = cd; render(); api('boot').then(b => { S.init = b.init; cset('init', b.init); cset('inicio{}', b.inicio); if (S.tela === 'inicio') { S.d = b.inicio; render(); } }).catch(() => { }); return; } const b = await api('boot'); S.init = b.init; cset('init', b.init); cset('inicio{}', b.inicio); S.tela = 'inicio'; S.d = b.inicio; render(); }
+  try { const b = await api('boot'); S.init = b.init; S.tela = 'inicio'; S.d = b.inicio; render(); }
   catch (e) { if (S.token) { $('#app').innerHTML = '<div class="loading">' + esc(e.message) + '<br><br><button class="btn sec" onclick="location.reload()">Tentar de novo</button></div>'; } }
 }
 const b64 = u => btoa(String.fromCharCode.apply(null, new Uint8Array(u))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -544,7 +883,7 @@ const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/'))
 async function ativarBio() {
   if (!window.PublicKeyCredential) throw new Error('sem suporte');
   const cred = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'AKC Finanças', id: location.hostname }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'akc', displayName: 'AKC Finanças' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }, timeout: 60000 } });
-  ls('bio', b64(cred.rawId)); ls('tok', S.token);
+  ls('bio', b64(cred.rawId));
 }
 let bioBusy = false, bioArm = false;
 async function tentaBio() {
@@ -679,7 +1018,13 @@ function vContas() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
   try { const c = document.createElement('canvas'); c.width = c.height = 180; const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 180, 180); x.strokeStyle = '#F5F5F5'; x.lineWidth = 5; x.beginPath(); x.arc(90, 90, 58, 0, 7); x.stroke(); x.fillStyle = '#F5F5F5'; x.font = 'bold 46px Arial'; x.textAlign = 'center'; x.fillText('R$', 90, 106); const l = document.createElement('link'); l.rel = 'apple-touch-icon'; l.href = c.toDataURL('image/png'); document.head.appendChild(l); } catch (e) { }
   applyTheme();
-  if (!S.token) { S.tela = 'login'; return render(); }
+  ls('tok', null); try { sessionStorage.removeItem('akc_stok'); } catch (e) { } cclear();
+  $('#app').innerHTML = '<div class="loading">Carregando…</div>';
+  let user = null;
+  try { await sdk(); try { await FB.A.getRedirectResult(FB.auth); } catch (e) { } user = await new Promise(res => { const un = FB.A.onAuthStateChanged(FB.auth, u => { un(); res(u); }); }); }
+  catch (e) { $('#app').innerHTML = '<div class="loading">Sem conexão com o serviço de login.<br><br><button class="btn sec" onclick="location.reload()">Tentar de novo</button></div>'; return; }
+  if (!okUser(user)) { if (user) { try { await FB.A.signOut(FB.auth); } catch (e) { } } S.tela = 'login'; return render(); }
+  S.token = 'fb';
   if (ls('bio') && !recent()) { S.tela = 'lock'; render(); prefetch(); tentaBio(); setTimeout(tentaBio, 700); return; }
   await abrir();
 })();
