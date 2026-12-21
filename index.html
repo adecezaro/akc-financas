@@ -108,13 +108,14 @@ html,body{overscroll-behavior-y:contain}
 .go{width:16px;height:16px;stroke:var(--mut);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .fg2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 .fg2 input,#mp_ate{min-width:0;max-width:100%}
-.mth,.mtr{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:8px;align-items:center;width:100%;text-align:left}
+.mth,.mtr{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center;width:100%;text-align:left}
 .mth{font-size:11px;color:var(--mut);padding:12px 0 8px;border-bottom:1px solid var(--line)}
 .mtr{padding:11px 0;border-bottom:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}
 .mtr:last-child{border-bottom:0}
 .mth span:not(:first-child),.mtr span:not(:first-child){text-align:right}
 .mtr b{font-size:14px;font-weight:600}
-.mtr small{display:block;font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.mtr>span{min-width:0;white-space:nowrap}
+.mtr small{display:block;font-size:11px;color:var(--mut);white-space:normal;line-height:1.25;margin-top:1px}
 .mtr .z{color:var(--mut)}
 .mtr.now{background:none}
 .pv{border-top:1px solid var(--line);margin-top:4px}
