@@ -105,6 +105,21 @@ div.row>button.row{flex:1 1 0;min-width:0;width:auto;padding-right:6px}
 .row .v{min-width:96px;text-align:right;flex:0 0 auto}
 .xdel{margin-right:-4px}
 html,body{overscroll-behavior-y:contain}
+.go{width:16px;height:16px;stroke:var(--mut);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.fg2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.fg2 input,#mp_ate{min-width:0;max-width:100%}
+.mth,.mtr{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:8px;align-items:center;width:100%;text-align:left}
+.mth{font-size:11px;color:var(--mut);padding:12px 0 8px;border-bottom:1px solid var(--line)}
+.mtr{padding:11px 0;border-bottom:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}
+.mtr:last-child{border-bottom:0}
+.mth span:not(:first-child),.mtr span:not(:first-child){text-align:right}
+.mtr b{font-size:14px;font-weight:600}
+.mtr small{display:block;font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.mtr .z{color:var(--mut)}
+.mtr.now{background:none}
+.pv{border-top:1px solid var(--line);margin-top:4px}
+.ok{color:var(--c1)}
+.ed{text-decoration:underline dotted var(--mut);text-underline-offset:3px}
 </style>
 </head>
 <body>
@@ -415,9 +430,20 @@ html,body{overscroll-behavior-y:contain}
       Object.keys(cfg.aportes).sort().forEach(function (k) { if (k <= ym0) { cmp.n++; cmp.prev = r2_(cmp.prev + cfg.aportes[k]); cmp.real = r2_(cmp.real + (real[k] || 0)); } });
       var cart = 0; C.forEach(function (c) { if (c.tipo === 'Cofrinho' || (c.banco === BASE_BANCO && c.conta === 'Aplicado')) cart += saldoConta_(L, c.banco, c.conta); });
       var ate = ymOk_(d.ate) && d.ate > ym0 ? d.ate : '', alertas = [];
-      if (run.min.v < -0.005) alertas.push('Com o plano atual o saldo fica negativo em ' + run.min.ym + ' (faltam ' + r2_(-run.min.v) + ').');
+      if (run.min.v < -0.005) alertas.push('Com o plano atual o saldo fica negativo em ' + ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'][+run.min.ym.slice(5, 7) - 1] + '/' + run.min.ym.slice(2, 4) + ' (faltam R$ ' + r2_(-run.min.v).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ').');
+      /* simulação de um plano ainda não salvo: valor v por mês, de pa até pb (meses futuros); fora disso, sem aporte */
+      var sim = null, pl = d.plano;
+      if (pl && ymOk_(pl.a) && ymOk_(pl.b) && pl.b >= pl.a && isFinite(num_(pl.v)) && num_(pl.v) >= 0) {
+        var pv = r2_(num_(pl.v)), fn = function (y) { return y >= pl.a && y <= pl.b ? pv : 0; };
+        var rr = metaRoda_(S0, ym0, E, fn), f2 = null, nm = 0, y2;
+        for (y2 = ym0; y2 <= E.hz; y2 = ymMais_(y2, 1)) {
+          if (y2 > ym0 && fn(y2)) nm++;
+          if (f2 === null && metaRoda_(S0, ym0, E, function (y) { return y <= y2 ? fn(y) : 0; }).min.v >= -0.005) f2 = y2;
+        }
+        sim = { fecha: f2, folga: rr.fim, minimo: rr.min, n: nm, total: r2_(nm * pv) };
+      }
       return {
-        hoje: h, ym0: ym0, hz: E.hz, cfg: cfg, saldo: S0, pend: E.pend, falta: falta, meses: run.meses, minimo: run.min, folga: run.fim,
+        sim: sim, hoje: h, ym0: ym0, hz: E.hz, cfg: cfg, saldo: S0, pend: E.pend, falta: falta, meses: run.meses, minimo: run.min, folga: run.fim,
         fecha: fecha, aporteMin: metaAporteIgual_(S0, ym0, E, E.hz), cmp: cmp, carteira: r2_(cart), alertas: alertas,
         ate: ate ? { ym: ate, valor: metaAporteIgual_(S0, ym0, E, ate) } : null
       };
@@ -613,7 +639,7 @@ async function load() {
   if (T === 'inicio') acao = 'inicio';
   else if (T === 'extrato') { S.ym = S.ym || S.init.hoje.slice(0, 7); acao = 'extrato'; dd = { ym: S.ym }; }
   else if (T === 'analises') { if (S.aTab === 'contas') acao = 'contas'; else { S.ymA = S.ymA || S.init.hoje.slice(0, 7); acao = 'analises'; dd = { ym: S.ymA }; } }
-  else if (T === 'mais') { if (S.sub === 'resumo') acao = 'resumo'; else if (S.sub === 'meta') { acao = 'meta'; dd = { ate: S.metaAte || '' }; } else if (S.sub) acao = 'config'; }
+  else if (T === 'mais') { if (S.sub === 'resumo') acao = 'resumo'; else if (S.sub === 'meta') { acao = 'meta'; dd = {}; } else if (S.sub) acao = 'config'; }
   if (!acao) { S.d = {}; render(); return; }
   S.ac = acao;
   try {
@@ -984,39 +1010,67 @@ function metaGrafico(ms) {
   });
   return h + '</svg><div class="sub" style="margin-top:4px">Pontos laranja: meses com gasto.</div>';
 }
+const n2 = v => money(v).replace(/R\$\s?/, '');
+const CHEV = '<svg class="go" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
+function mpIni(d) {
+  if (S.mp) return;
+  const fut = Object.keys(d.cfg.aportes).filter(k => k > d.ym0 && d.cfg.aportes[k] > 0).sort();
+  S.mp = fut.length ? { v: inpNum(d.cfg.aportes[fut[0]]), a: fut[0], b: fut[fut.length - 1] } : { v: '', a: ymAdd(d.ym0, 1), b: d.hz };
+  S.mpAte = '';
+}
+function mpRes(d, sim) {
+  if (!sim) return '<div class="sub" style="padding:12px 0">Preencha o valor e os meses para ver o resultado.</div>';
+  const lin = (t, s, v, neg) => '<div class="row"><div class="l"><div class="t">' + t + '</div>' + (s ? '<div class="s">' + s + '</div>' : '') + '</div><div class="v ' + (neg ? 'neg' : '') + '">' + v + '</div></div>';
+  return lin('Total guardado', sim.n + (sim.n === 1 ? ' mês' : ' meses'), money(sim.total)) +
+    lin('Meta fecha em', '', sim.fecha ? ymC(sim.fecha) : 'não fecha', !sim.fecha) +
+    lin('Sobra em ' + ymC(d.hz), '', money(sim.folga), sim.folga < 0) +
+    (sim.minimo.v < -0.005 ? '<div class="sub neg" style="padding:0 0 12px">Saldo fica negativo em ' + ymC(sim.minimo.ym) + ' (' + money(sim.minimo.v) + ').</div>' : '');
+}
+function mpAte(d, ate) {
+  if (!ate) return '';
+  if (ate.valor == null) return '<div class="sub neg" style="padding-top:10px">Não dá para fechar até ' + ymC(ate.ym) + '.</div>';
+  return '<div class="row" style="border:0;padding-bottom:0"><div class="l"><div class="t">' + money(ate.valor) + ' por mês</div><div class="s">de ' + ymC(ymAdd(d.ym0, 1)) + ' até ' + ymC(ate.ym) + '</div></div><button class="link" data-a="mt_ateap">Preencher o plano</button></div>';
+}
+function mpPinta() {
+  const d = S.d, p = S.mp || {}, v = parseNum(p.v), r = document.getElementById('mp_res'), q = document.getElementById('mp_ate_res');
+  const m = ENG.meta({ plano: String(p.v || '').trim() && isFinite(v) ? { v: v, a: p.a, b: p.b } : null, ate: S.mpAte || '' });
+  if (r) r.innerHTML = mpRes(d, m.sim);
+  if (q) q.innerHTML = mpAte(d, m.ate);
+}
 function vMeta(d, back) {
-  const c = d.cfg, ate = S.metaAte || '';
-  let h = back('Meta da Moto') + '<div class="sub" style="margin-bottom:10px">Cofrinho ' + esc(c.conta) + ': revisões, IPVA e licenciamento até ' + ymC(d.hz) + '. Toque em qualquer valor para mudar.</div>';
+  const c = d.cfg; mpIni(d);
+  const m0 = ENG.meta({ plano: S.mp && String(S.mp.v || '').trim() && isFinite(parseNum(S.mp.v)) ? { v: parseNum(S.mp.v), a: S.mp.a, b: S.mp.b } : null, ate: S.mpAte || '' });
+  let h = back('Meta da Moto');
   d.alertas.forEach(a => { h += '<div class="alert">' + esc(a) + '</div>'; });
-  h += '<h2>Resumo</h2><div class="card">' +
-    '<div class="row"><div class="l"><div class="t">Saldo do cofrinho hoje</div></div><div class="v">' + money(d.saldo) + '</div></div>' +
-    '<div class="row"><div class="l"><div class="t">Gastos previstos</div><div class="s">' + (c.reajuste ? 'com reajuste de ' + String(c.reajuste).replace('.', ',') + '% nas revisões' : 'sem reajuste') + '</div></div><div class="v">' + money(d.pend) + '</div></div>' +
-    '<div class="row"><div class="l"><div class="t">Ainda falta guardar</div></div><div class="v">' + money(d.falta) + '</div></div>' +
-    '<div class="row"><div class="l"><div class="t">Meta fecha em</div><div class="s">último aporte necessário</div></div><div class="v">' + (d.fecha ? ymC(d.fecha) : 'não fecha') + '</div></div>' +
-    '<div class="row"><div class="l"><div class="t">Folga no fim (' + ymC(d.hz) + ')</div></div><div class="v ' + (d.folga < 0 ? 'neg' : '') + '">' + money(d.folga) + '</div></div>' +
-    '<div class="row"><div class="l"><div class="t">Menor saldo do período</div><div class="s">em ' + ymC(d.minimo.ym) + '</div></div><div class="v ' + (d.minimo.v < 0 ? 'neg' : '') + '">' + money(d.minimo.v) + '</div></div>' +
-    '<div class="row"><div class="l"><div class="t">Aporte mínimo por mês</div><div class="s">igual, de ' + ymC(ymAdd(d.ym0, 1)) + ' a ' + ymC(d.hz) + '</div></div><div class="v">' + (d.aporteMin == null ? '—' : money(d.aporteMin)) + '</div></div>' +
-    '<div class="row"><div class="l"><div class="t">Carteira BB total</div></div><div class="v m">' + money(d.carteira) + '</div></div>' +
-    (d.cmp.n ? '<div class="row"><div class="l"><div class="t">Aportes: previsto × lançado</div><div class="s">' + d.cmp.n + ' meses</div></div><div class="v">' + money(d.cmp.real) + ' / ' + money(d.cmp.prev) + '</div></div>' : '') + '</div>';
-  h += '<h2>Saldo mês a mês</h2><div class="card" style="padding:12px 16px">' + metaGrafico(d.meses) + '</div>';
-  h += '<h2>Simulação</h2><div class="card">' +
-    '<button class="row" data-a="mt_reaj"><div class="l"><div class="t">Reajuste da tabela (revisões)</div><div class="s">simula aumento no preço das revisões</div></div><div class="v">' + String(c.reajuste).replace('.', ',') + '%</div></button>' +
-    '<button class="row" data-a="mt_ate"><div class="l"><div class="t">Fechar a meta até…</div><div class="s">quanto guardar por mês</div></div><div class="v">' + (ate ? ymC(ate) : 'escolher') + '</div></button>' +
-    (d.ate ? '<div class="row"><div class="l"><div class="t">' + (d.ate.valor == null ? 'Não é possível fechar até ' + ymC(d.ate.ym) : money(d.ate.valor) + ' por mês até ' + ymC(d.ate.ym)) + '</div><div class="s">de ' + ymC(ymAdd(d.ym0, 1)) + ' em diante, sem aportes depois</div></div>' + (d.ate.valor == null ? '' : '<button class="link" data-a="mt_ateap">aplicar</button>') + '<button class="link" data-a="mt_atelimpa">limpar</button></div>' : '') +
-    '<button class="row" data-a="mt_min"><div class="l"><div class="t">Aplicar o aporte mínimo a todos os meses</div><div class="s">' + (d.aporteMin == null ? 'indisponível' : money(d.aporteMin) + ' por mês') + '</div></div></button></div>';
-  h += '<h2>Aportes e gastos por mês</h2><div class="card">' + d.meses.map(m => {
-    const futuro = m.ym > d.ym0, itens = m.itens.length ? ' · ' + m.itens.map(esc).join(', ') : '';
-    const sub = (futuro ? 'aporte ' + money(m.aporte) : (m.real ? 'aporte lançado ' + money(m.real) : 'mês atual')) + (m.gasto ? ' · gasto ' + money(m.gasto) : '') + itens;
-    return '<button class="row" ' + (futuro ? 'data-a="mt_aporte" data-v="' + m.ym + '"' : '') + '><div class="l"><div class="t">' + esc(ymC(m.ym)) + '</div><div class="s" style="white-space:normal">' + sub + '</div></div><div class="v ' + (m.saldo < 0 ? 'neg' : '') + '">' + money(m.saldo) + '</div></button>';
-  }).join('') + '</div><button class="btn sec" style="margin-top:12px" data-a="mt_aplicar">Aplicar o mesmo aporte a vários meses</button>';
-  h += '<h2>Gastos (revisões, IPVA e licenciamento)</h2><div class="card">' + c.gastos.slice().sort((a, b) => a.ym < b.ym ? -1 : a.ym > b.ym ? 1 : 0).map(g =>
-    '<button class="row" data-a="mt_gasto" data-v="' + esc(g.id) + '"><div class="l"><div class="t">' + esc(g.nome) + '</div><div class="s">' + ymC(g.ym) + ' · ' + (g.pago ? 'paga' : 'prevista') + '</div></div><div class="v">' + money(g.valor) + '</div></button>').join('') +
-    '</div><button class="btn" style="margin-top:12px" data-a="mt_gasto" data-v="">Novo gasto</button>';
+  h += '<div class="kpis"><div><small>Saldo do cofrinho</small><b>' + money(d.saldo) + '</b></div><div><small>Ainda falta guardar</small><b>' + money(d.falta) + '</b></div></div>' +
+    '<div class="kpis"><div><small>Meta fecha em</small><b>' + (d.fecha ? ymC(d.fecha) : 'não fecha') + '</b></div><div><small>Sobra em ' + ymC(d.hz) + '</small><b class="' + (d.folga < 0 ? 'neg' : '') + '">' + money(d.folga) + '</b></div></div>';
+  h += '<h2>1 · Plano de aportes</h2><div class="card" style="padding:16px">' +
+    '<div class="f"><label>Guardar por mês (R$)</label><input id="mp_v" inputmode="decimal" placeholder="0,00" value="' + esc(S.mp.v) + '"></div>' +
+    '<div class="fg2"><div class="f"><label>De</label><input id="mp_a" type="month" value="' + esc(S.mp.a) + '"></div><div class="f"><label>Até</label><input id="mp_b" type="month" value="' + esc(S.mp.b) + '"></div></div>' +
+    '<div class="pv" id="mp_res">' + mpRes(d, m0.sim) + '</div>' +
+    '<button class="btn" data-a="mt_plano" style="margin-top:6px">Usar este plano</button>' +
+    '<div class="pv" style="margin-top:16px;padding-top:14px"><div class="f" style="margin-bottom:0"><label>Quanto guardar para fechar a meta até</label><input id="mp_ate" type="month" value="' + esc(S.mpAte || '') + '"></div><div id="mp_ate_res">' + mpAte(d, m0.ate) + '</div></div></div>';
+  h += '<h2>2 · Gastos programados</h2><div class="card">' + c.gastos.slice().sort((a, b) => a.ym < b.ym ? -1 : a.ym > b.ym ? 1 : 0).map(g =>
+    '<button class="row" data-a="mt_gasto" data-v="' + esc(g.id) + '"><div class="l"><div class="t">' + esc(g.nome) + '</div><div class="s">' + ymC(g.ym) + ' · ' + (g.pago ? 'paga' : 'prevista') + '</div></div><div class="v ' + (g.pago ? 'm' : '') + '">' + money(g.valor) + '</div>' + CHEV + '</button>').join('') +
+    '</div><button class="btn sec" data-a="mt_gasto" data-v="">+ Adicionar gasto</button>';
+  h += '<h2>3 · Mês a mês</h2><div class="card" style="padding:12px 16px">' + metaGrafico(d.meses) + '</div>';
+  h += '<div class="card" style="margin-top:10px"><div class="mth"><span>Mês</span><span>Guardo</span><span>Gasto</span><span>Saldo</span></div>' + d.meses.map(m => {
+    const futuro = m.ym > d.ym0, it = m.itens.length ? m.itens.map(esc).join(', ') : (futuro ? '' : 'mês atual');
+    const g = futuro ? (m.aporte ? '<b class="ed">' + n2(m.aporte) + '</b>' : '<span class="z ed">—</span>') : '<span class="z">' + (m.real ? n2(m.real) : '—') + '</span>';
+    const inner = '<span><b>' + esc(ymC(m.ym)) + '</b>' + (it ? '<small>' + it + '</small>' : '') + '</span><span>' + g + '</span><span class="' + (m.gasto ? '' : 'z') + '">' + (m.gasto ? n2(m.gasto) : '—') + '</span><span class="' + (m.saldo < 0 ? 'neg' : '') + '"><b>' + n2(m.saldo) + '</b></span>';
+    return futuro ? '<button class="mtr" data-a="mt_aporte" data-v="' + m.ym + '">' + inner + '</button>' : '<div class="mtr">' + inner + '</div>';
+  }).join('') + '</div><div class="sub" style="margin-top:8px">Valores em R$.</div>';
   return h;
 }
 const metaClone = () => JSON.parse(JSON.stringify(S.d.cfg));
 const metaSalvar = cfg => api('metaSet', { meta: cfg });
 const metaMesesEntre = (a, b) => { const r = []; for (let y = a; y <= b && r.length < 120; y = ymAdd(y, 1)) r.push(y); return r; };
+document.addEventListener('input', ev => {
+  const id = ev.target && ev.target.id; if (!/^mp_(v|a|b|ate)$/.test(id) || !S.d || !S.d.cfg) return;
+  if (id === 'mp_ate') S.mpAte = ev.target.value; else { S.mp = S.mp || {}; S.mp[id.slice(3)] = ev.target.value; }
+  mpPinta();
+});
+document.addEventListener('change', ev => { const id = ev.target && ev.target.id; if (/^mp_(a|b|ate)$/.test(id)) ev.target.dispatchEvent(new Event('input', { bubbles: true })); });
 document.addEventListener('click', async ev => {
   const idb = ev.target && ev.target.id, t = ev.target.closest('[data-a^="mt_"]');
   try {
@@ -1028,36 +1082,34 @@ document.addEventListener('click', async ev => {
     const a = t.dataset.a, v = t.dataset.v, d = S.d;
     if (a === 'mt_gasto') {
       const g = d.cfg.gastos.find(x => x.id === v) || null; S.mgId = g ? g.id : '';
-      return formSheet(g ? 'Editar gasto da moto' : 'Novo gasto da moto', [
+      return formSheet(g ? 'Editar gasto' : 'Adicionar gasto', [
         { id: 'n', l: 'Nome', v: g ? g.nome : '' }, { id: 'm', l: 'Mês', type: 'month', v: g ? g.ym : '' },
         { id: 'v', l: 'Valor (R$) — aceita conta', v: g ? inpNum(g.valor) : '', num: 1 },
-        { id: 's', l: 'Situação', sel: [['0', 'Prevista (ainda vai pagar)'], ['1', 'Já paga']], v: g && g.pago ? '1' : '0' },
-        { id: 'j', l: 'Entra no reajuste da tabela?', sel: [['1', 'Sim (revisão)'], ['0', 'Não (IPVA, licenciamento)']], v: g ? (g.reaj ? '1' : '0') : '1' }
+        { id: 's', l: 'Situação', sel: [['0', 'Prevista (ainda vai pagar)'], ['1', 'Já paga']], v: g && g.pago ? '1' : '0' }
       ], 'Salvar', async x => {
         const nome = x.n.trim(), val = parseNum(x.v), pago = x.s === '1';
         if (!nome) throw new Error('Informe o nome.'); if (!/^\d{4}-\d{2}$/.test(x.m)) throw new Error('Escolha o mês.'); if (!(val > 0)) throw new Error('Informe o valor.');
-        const cfg = metaClone(), o = { id: g ? g.id : 'g' + Date.now(), nome: nome, ym: x.m, valor: val, pago: pago, reaj: x.j === '1' };
+        const cfg = metaClone(), o = { id: g ? g.id : 'g' + Date.now(), nome: nome, ym: x.m, valor: val, pago: pago, reaj: false };
         const i = cfg.gastos.findIndex(y => y.id === o.id); if (i >= 0) cfg.gastos[i] = o; else cfg.gastos.push(o);
         await metaSalvar(cfg);
       }, g ? '<button class="btn del" id="mt_del">Excluir este gasto</button>' : '');
     }
     if (a === 'mt_aporte') return formSheet('Aporte de ' + ymC(v), [{ id: 'v', l: 'Valor do aporte (R$) — 0 para nenhum', v: inpNum(d.cfg.aportes[v] || 0), num: 1 }], 'Salvar', async x => { const cfg = metaClone(); cfg.aportes[v] = Math.max(0, parseNum(x.v)); await metaSalvar(cfg); });
-    if (a === 'mt_aplicar') return formSheet('Aporte em vários meses', [{ id: 'a', l: 'Do mês', type: 'month', v: ymAdd(d.ym0, 1) }, { id: 'b', l: 'Até o mês', type: 'month', v: d.hz }, { id: 'v', l: 'Valor do aporte (R$)', num: 1, p: '0,00' }], 'Aplicar', async x => {
-      if (!/^\d{4}-\d{2}$/.test(x.a) || !/^\d{4}-\d{2}$/.test(x.b) || x.b < x.a) throw new Error('Escolha os meses (início antes do fim).');
-      const cfg = metaClone(), val = Math.max(0, parseNum(x.v)); metaMesesEntre(x.a, x.b).forEach(k => { cfg.aportes[k] = val; }); await metaSalvar(cfg);
-    });
-    if (a === 'mt_reaj') return formSheet('Reajuste da tabela', [{ id: 'v', l: 'Aumento no preço das revisões (%) — 0 para nenhum', v: inpNum(d.cfg.reajuste), num: 1 }], 'Salvar', async x => { const cfg = metaClone(); cfg.reajuste = parseNum(x.v); await metaSalvar(cfg); });
-    if (a === 'mt_ate') return formSheet('Fechar a meta até', [{ id: 'm', l: 'Mês', type: 'month', v: S.metaAte || '' }], 'Calcular', async x => { if (!/^\d{4}-\d{2}$/.test(x.m) || x.m <= d.ym0) throw new Error('Escolha um mês depois de hoje.'); S.metaAte = x.m; });
-    if (a === 'mt_atelimpa') { S.metaAte = ''; return reload(); }
-    if (a === 'mt_ateap') {
-      if (!d.ate || d.ate.valor == null) return;
-      if (!await askConfirm('Aplicar ' + money(d.ate.valor) + ' por mês de ' + ymC(ymAdd(d.ym0, 1)) + ' até ' + ymC(d.ate.ym) + ' e zerar os aportes depois disso?')) return;
-      const cfg = metaClone(); metaMesesEntre(ymAdd(d.ym0, 1), d.hz).forEach(k => { cfg.aportes[k] = k <= d.ate.ym ? d.ate.valor : 0; }); await metaSalvar(cfg); S.metaAte = ''; return reload();
+    if (a === 'mt_plano') {
+      const p = S.mp || {}, val = parseNum(p.v);
+      if (!(val > 0)) return toast('Informe o valor por mês.');
+      if (!/^\d{4}-\d{2}$/.test(p.a || '') || !/^\d{4}-\d{2}$/.test(p.b || '') || p.b < p.a) return toast('Escolha os meses (De antes de Até).');
+      if (p.a <= d.ym0) return toast('O mês "De" precisa ser depois de ' + ymC(d.ym0) + '.');
+      if (!await askConfirm('Guardar ' + money(val) + ' por mês de ' + ymC(p.a) + ' até ' + ymC(p.b) + '? Isso troca os aportes programados dos próximos meses.')) return;
+      const cfg = metaClone(); Object.keys(cfg.aportes).forEach(k => { if (k > d.ym0) delete cfg.aportes[k]; });
+      metaMesesEntre(p.a, p.b).forEach(k => { cfg.aportes[k] = val; }); await metaSalvar(cfg); return reload();
     }
-    if (a === 'mt_min') {
-      if (d.aporteMin == null) return toast('Não há aporte que feche a meta.');
-      if (!await askConfirm('Aplicar ' + money(d.aporteMin) + ' por mês de ' + ymC(ymAdd(d.ym0, 1)) + ' até ' + ymC(d.hz) + '? Isso troca os aportes desses meses.')) return;
-      const cfg = metaClone(); metaMesesEntre(ymAdd(d.ym0, 1), d.hz).forEach(k => { cfg.aportes[k] = d.aporteMin; }); await metaSalvar(cfg); return reload();
+    if (a === 'mt_ateap') {
+      const m = ENG.meta({ ate: S.mpAte || '' });
+      if (!m.ate || m.ate.valor == null) return toast('Não dá para fechar nesse mês.');
+      S.mp = { v: inpNum(m.ate.valor), a: ymAdd(d.ym0, 1), b: m.ate.ym };
+      ['v', 'a', 'b'].forEach(k => { const el = document.getElementById('mp_' + k); if (el) el.value = S.mp[k]; });
+      mpPinta(); return toast('Plano preenchido. Toque em "Usar este plano" para gravar.');
     }
   } catch (e) { toast(e.message); }
 });
