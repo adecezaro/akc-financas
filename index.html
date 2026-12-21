@@ -206,7 +206,8 @@ html,body{overscroll-behavior-y:contain}
         hoje: h, pode: r2_(sobra / dias), sobra: sobra, dias: dias, fecha: fech, base: r2_(base), baseTipo: pf.baseTipo || 'fixo',
         devida: r2_(devida), previstos: prev, totalPrev: r2_(tot), fora: fora, faturas: faturas, media: num_(pf.mediaFatura), medFat: medFat_(L, C, h, ov),
         pct: base > 0 ? Math.round(devida / base * 100) : 0,
-        saldos: { contaCorrente: ccBB, cofrinhos: r2_(cof), aplicado: saldoConta_(L, BASE_BANCO, 'Aplicado') }
+        saldos: { contaCorrente: ccBB, cofrinhos: r2_(cof), aplicado: saldoConta_(L, BASE_BANCO, 'Aplicado') },
+        meta: metaResumo_()
       };
     }
     function resumo_() {
@@ -325,7 +326,109 @@ html,body{overscroll-behavior-y:contain}
       if (!/^\d{4}-\d{2}-\d{2}$/.test(o.data || '')) throw new Error('Data inválida.');
       return { id: r.id, data: o.data, desc: String(o.desc || '').trim(), valor: (o.tipo === 'Despesa' ? -1 : 1) * valor, banco: o.banco, conta: o.conta, tipo: o.tipo, grupo: o.grupo, cat: o.cat, parcela: r.parcela, obs: String(o.obs || '') };
     }
-    return { hoje_: hoje_, init: init_, inicio: inicio_, resumo: resumo_, extrato: extrato_, analises: analises_, config: config_, contas: contasGraf_, salvarLinhas: salvarLinhas_, atualizarCampos: atualizarCampos_, cats: cats_, contasLista: contas_, fixos: fixos_, fechOv: fechOv_, num: num_, r2: r2_, P: P_, dim: dim_, norm: norm_ };
+    /* ---------- Meta da Moto (revisões, IPVA e licenciamento) ---------- */
+    function ymDe_(iso) { return String(iso || '').slice(0, 7); }
+    function ymMais_(ym, k) { var y = +ym.slice(0, 4), m = +ym.slice(5, 7) - 1 + k; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + ('0' + (m + 1)).slice(-2); }
+    function ymOk_(s) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(s || '')); }
+    function metaPadrao_() {
+      var ap = {}, m;
+      for (m = 1; m <= 12; m++) ap['2027-' + ('0' + m).slice(-2)] = 280;
+      function g(id, nome, ym, valor, pago) { return { id: id, nome: nome, ym: ym, valor: valor, pago: pago, reaj: /^Revis/.test(nome) }; }
+      return {
+        v: 1, banco: 'Banco do Brasil', conta: 'Revisão Moto', reajuste: 0, aportes: ap,
+        gastos: [
+          g('rev1', 'Revisão 1', '2026-01', 628.57, true), g('rev2', 'Revisão 2', '2026-07', 438.75, true),
+          g('rev3', 'Revisão 3', '2026-12', 1380, false),
+          g('rev4', 'Revisão 4', '2027-07', 231.92, false), g('ipva27', 'IPVA 2027', '2027-10', 327.90, false), g('lic27', 'Licenciamento 2027', '2027-10', 149.37, false),
+          g('rev5', 'Revisão 5', '2027-12', 1684.88, false), g('rev6', 'Revisão 6', '2028-06', 231.92, false),
+          g('ipva28', 'IPVA 2028', '2028-10', 327.90, false), g('lic28', 'Licenciamento 2028', '2028-10', 149.37, false), g('rev7', 'Revisão 7', '2028-12', 1382.78, false)
+        ]
+      };
+    }
+    /* limpa/valida a configuração; com estrito=true avisa o erro em vez de descartar */
+    function metaLimpa_(m, estrito) {
+      var pad = metaPadrao_(), o = { v: 1, banco: pad.banco, conta: pad.conta, reajuste: 0, aportes: {}, gastos: [] };
+      var rj = num_(m.reajuste);
+      if (!isFinite(rj) || rj < -50 || rj > 200) { if (estrito) throw new Error('Reajuste inválido.'); rj = 0; }
+      o.reajuste = r2_(rj);
+      var ap = m.aportes && typeof m.aportes === 'object' ? m.aportes : {};
+      Object.keys(ap).forEach(function (k) {
+        var v = num_(ap[k]);
+        if (ymOk_(k) && v >= 0 && v < 1e7) o.aportes[k] = r2_(v); else if (estrito) throw new Error('Aporte inválido em ' + k + '.');
+      });
+      var gs = Array.isArray(m.gastos) ? m.gastos : [];
+      if (gs.length > 80) throw new Error('Gastos demais na meta.');
+      gs.forEach(function (g, i) {
+        var nome = String((g && g.nome) || '').trim().slice(0, 60), v = num_(g && g.valor), pago = !!(g && g.pago);
+        if (!nome || !ymOk_(g && g.ym) || !(v > 0) || v >= 1e7) { if (estrito) throw new Error('Gasto inválido: ' + (nome || 'sem nome') + '.'); return; }
+        o.gastos.push({ id: String((g && g.id) || 'g' + i).slice(0, 30), nome: nome, ym: g.ym, valor: r2_(v), pago: pago, reaj: g.reaj === undefined ? /^Revis/i.test(nome) : !!g.reaj });
+      });
+      return o;
+    }
+    function metaCfg_() { var m = prefs_().metaMoto; return metaLimpa_(m && typeof m === 'object' ? m : metaPadrao_(), false); }
+    /* gastos previstos por mês (com reajuste nas revisões) */
+    function metaEventos_(cfg, ym0) {
+      var ev = {}, nomes = {}, hz = ym0, pend = 0;
+      function add(ym, v, nome) { if (ym < ym0) ym = ym0; ev[ym] = r2_((ev[ym] || 0) + v); (nomes[ym] = nomes[ym] || []).push(nome); if (ym > hz) hz = ym; }
+      cfg.gastos.forEach(function (g) {
+        if (!g.pago) { var v = r2_(g.reaj ? g.valor * (1 + cfg.reajuste / 100) : g.valor); pend = r2_(pend + v); add(g.ym, v, g.nome); }
+      });
+      return { ev: ev, nomes: nomes, hz: hz, pend: pend };
+    }
+    /* simula o saldo mês a mês; ap(ym) dá o aporte planejado do mês (o mês de hoje já está no saldo real) */
+    function metaRoda_(S0, ym0, E, ap) {
+      var saldo = S0, meses = [], min = null;
+      for (var ym = ym0; ym <= E.hz; ym = ymMais_(ym, 1)) {
+        var a = ym > ym0 ? (ap(ym) || 0) : 0, g = E.ev[ym] || 0;
+        saldo = r2_(saldo + a - g);
+        meses.push({ ym: ym, aporte: r2_(a), gasto: r2_(g), saldo: saldo, itens: E.nomes[ym] || [] });
+        if (!min || saldo < min.v) min = { v: saldo, ym: ym };
+      }
+      return { meses: meses, min: min, fim: saldo };
+    }
+    /* menor aporte mensal igual (de hoje+1 até 'ate') que mantém o saldo sem ficar negativo; null se não houver */
+    function metaAporteIgual_(S0, ym0, E, ate) {
+      function ok(x) { return metaRoda_(S0, ym0, E, function (ym) { return ym <= ate ? x : 0; }).min.v >= -0.005; }
+      if (ok(0)) return 0;
+      if (ate <= ym0 || !ok(1e7)) return null;
+      var lo = 0, hi = 1e7, i;
+      for (i = 0; i < 80; i++) { var mid = (lo + hi) / 2; if (ok(mid)) hi = mid; else lo = mid; }
+      var r = Math.ceil(hi * 100 - 1e-6) / 100;
+      while (!ok(r)) r = r2_(r + 0.01);
+      return r2_(r);
+    }
+    function meta_(d) {
+      d = d || {};
+      var cfg = metaCfg_(), L = lanc_(), C = contas_(), h = hoje_(), ym0 = ymDe_(h);
+      var S0 = saldoConta_(L, cfg.banco, cfg.conta), E = metaEventos_(cfg, ym0);
+      var plano = function (ym) { return cfg.aportes[ym] || 0; };
+      var run = metaRoda_(S0, ym0, E, plano), total = E.pend, falta = Math.max(0, r2_(total - S0));
+      var fecha = null, ym, r;
+      for (ym = ym0; ym <= E.hz; ym = ymMais_(ym, 1)) {
+        r = metaRoda_(S0, ym0, E, function (y) { return y <= ym ? plano(y) : 0; });
+        if (r.min.v >= -0.005) { fecha = ym; break; }
+      }
+      var real = {};
+      L.forEach(function (x) { if (x.banco === cfg.banco && x.conta === cfg.conta && x.valor > 0 && norm_(x.desc).indexOf('rendimento') < 0) { var k = x.data.slice(0, 7); real[k] = r2_((real[k] || 0) + x.valor); } });
+      run.meses.forEach(function (m) { m.real = m.ym <= ym0 ? (real[m.ym] || 0) : null; });
+      var cmp = { n: 0, prev: 0, real: 0 };
+      Object.keys(cfg.aportes).sort().forEach(function (k) { if (k <= ym0) { cmp.n++; cmp.prev = r2_(cmp.prev + cfg.aportes[k]); cmp.real = r2_(cmp.real + (real[k] || 0)); } });
+      var cart = 0; C.forEach(function (c) { if (c.tipo === 'Cofrinho' || (c.banco === BASE_BANCO && c.conta === 'Aplicado')) cart += saldoConta_(L, c.banco, c.conta); });
+      var ate = ymOk_(d.ate) && d.ate > ym0 ? d.ate : '', alertas = [];
+      if (run.min.v < -0.005) alertas.push('Com o plano atual o saldo fica negativo em ' + run.min.ym + ' (faltam ' + r2_(-run.min.v) + ').');
+      return {
+        hoje: h, ym0: ym0, hz: E.hz, cfg: cfg, saldo: S0, pend: E.pend, falta: falta, meses: run.meses, minimo: run.min, folga: run.fim,
+        fecha: fecha, aporteMin: metaAporteIgual_(S0, ym0, E, E.hz), cmp: cmp, carteira: r2_(cart), alertas: alertas,
+        ate: ate ? { ym: ate, valor: metaAporteIgual_(S0, ym0, E, ate) } : null
+      };
+    }
+    function metaResumo_() {
+      try {
+        var m = meta_({});
+        return { saldo: m.saldo, falta: m.falta, fecha: m.fecha, folga: m.folga, minimo: m.minimo, aviso: m.alertas[0] || '' };
+      } catch (e) { return null; }
+    }
+    return { meta: meta_, metaLimpa: function (m) { return metaLimpa_(m, true); }, hoje_: hoje_, init: init_, inicio: inicio_, resumo: resumo_, extrato: extrato_, analises: analises_, config: config_, contas: contasGraf_, salvarLinhas: salvarLinhas_, atualizarCampos: atualizarCampos_, cats: cats_, contasLista: contas_, fixos: fixos_, fechOv: fechOv_, num: num_, r2: r2_, P: P_, dim: dim_, norm: norm_ };
   }
   var api = { make: make, num: num_, r2: r2_ };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.AKCcalc = api;
@@ -475,9 +578,10 @@ const WR = {
     if (d.ajuste !== undefined) { pf.baseAjuste = ENG.num(d.ajuste); base.ajuste = pf.baseAjuste; }
     const b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'base'), base); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {};
   },
+  async metaSet(d) { const m = ENG.metaLimpa(d.meta || {}), pf = Object.assign({}, DB.prefs, { metaMoto: m }), b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {}; },
   async mediaSet(d) { const pf = Object.assign({}, DB.prefs, { mediaFatura: ENG.num(d.valor) }), b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {}; }
 };
-const RD = { login: () => ({}), init: () => ENG.init(), inicio: () => ENG.inicio(), boot: () => ({ init: ENG.init(), inicio: ENG.inicio() }), resumo: () => ENG.resumo(), extrato: d => ENG.extrato(d), analises: d => ENG.analises(d), config: () => ENG.config(), contas: () => ENG.contas() };
+const RD = { login: () => ({}), init: () => ENG.init(), inicio: () => ENG.inicio(), boot: () => ({ init: ENG.init(), inicio: ENG.inicio() }), resumo: () => ENG.resumo(), extrato: d => ENG.extrato(d), analises: d => ENG.analises(d), config: () => ENG.config(), contas: () => ENG.contas(), meta: d => ENG.meta(d) };
 async function api(acao, dados) {
   if (!S.token) throw new Error('Entre com a sua conta Google.');
   await startData();
@@ -509,7 +613,7 @@ async function load() {
   if (T === 'inicio') acao = 'inicio';
   else if (T === 'extrato') { S.ym = S.ym || S.init.hoje.slice(0, 7); acao = 'extrato'; dd = { ym: S.ym }; }
   else if (T === 'analises') { if (S.aTab === 'contas') acao = 'contas'; else { S.ymA = S.ymA || S.init.hoje.slice(0, 7); acao = 'analises'; dd = { ym: S.ymA }; } }
-  else if (T === 'mais') { if (S.sub === 'resumo') acao = 'resumo'; else if (S.sub) acao = 'config'; }
+  else if (T === 'mais') { if (S.sub === 'resumo') acao = 'resumo'; else if (S.sub === 'meta') { acao = 'meta'; dd = { ate: S.metaAte || '' }; } else if (S.sub) acao = 'config'; }
   if (!acao) { S.d = {}; render(); return; }
   S.ac = acao;
   try {
@@ -555,6 +659,11 @@ function vInicio() {
   h += '<h2>Saldos</h2><div class="card"><div class="row"><div class="l"><div class="t">Conta corrente BB</div></div><div class="v">' + money(d.saldos.contaCorrente) + '</div></div>' +
     '<div class="row"><div class="l"><div class="t">Cofrinhos</div></div><div class="v">' + money(d.saldos.cofrinhos) + '</div></div>' +
     '<div class="row"><div class="l"><div class="t">Aplicado</div></div><div class="v">' + money(d.saldos.aplicado) + '</div></div></div>';
+  if (d.meta) h += '<h2>Meta da Moto</h2><button class="card" data-a="sub" data-v="meta" style="display:block;width:100%;text-align:left">' +
+    '<div class="row"><div class="l"><div class="t">Saldo do cofrinho</div></div><div class="v">' + money(d.meta.saldo) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Ainda falta guardar</div></div><div class="v">' + money(d.meta.falta) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Meta fecha em</div><div class="s">folga no fim: ' + money(d.meta.folga) + '</div></div><div class="v">' + (d.meta.fecha ? ymC(d.meta.fecha) : 'não fecha') + '</div></div></button>' +
+    (d.meta.aviso ? '<div class="alert">' + esc(d.meta.aviso) + '</div>' : '');
   if (d.fora.length) h += '<h2>Outros fixos (fora do cálculo)</h2><div class="card">' + d.fora.map(f => '<div class="row"><div class="l"><div class="t">' + esc(f.nome) + '</div><div class="s">' + esc(f.banco + ' — ' + f.conta) + (f.dia ? ' · dia ' + f.dia : '') + '</div></div><div class="v m">' + money(f.valor) + '</div></div>').join('') + '</div>';
   h += '<div style="margin-top:20px"><button class="btn sec" data-a="irresumo">Resumo por conta</button></div>';
   return h;
@@ -628,12 +737,13 @@ function vMais() {
   const sub = S.sub, d = S.d;
   const back = t => '<div class="top"><button class="icobtn" data-a="voltar" style="margin-left:-10px">' + ico('esq') + '</button><h1 style="margin:0;flex:1">' + t + '</h1>' + eye() + '</div>';
   if (!sub) {
-    const it = [['resumo', 'Resumo por conta', 'saldo de cada conta e conferência com o banco'], ['cats', 'Categorias', 'grupos e categorias'], ['contas', 'Contas e cofrinhos', 'adicionar ou remover'], ['fech', 'Fechamento das faturas', 'dia padrão e ajuste por mês'], ['fixos', 'Contas fixas', 'valores mensais previstos'], ['base', 'Base do Pode gastar', 'valor base e média de fatura']];
+    const it = [['meta', 'Meta da Moto', 'revisões, IPVA e licenciamento'], ['resumo', 'Resumo por conta', 'saldo de cada conta e conferência com o banco'], ['cats', 'Categorias', 'grupos e categorias'], ['contas', 'Contas e cofrinhos', 'adicionar ou remover'], ['fech', 'Fechamento das faturas', 'dia padrão e ajuste por mês'], ['fixos', 'Contas fixas', 'valores mensais previstos'], ['base', 'Base do Pode gastar', 'valor base e média de fatura']];
     return '<div class="top"><h1>Mais</h1>' + eye() + '</div><div class="card">' + it.map(x => '<button class="row" data-a="sub" data-v="' + x[0] + '"><div class="l"><div class="t">' + x[1] + '</div><div class="s">' + x[2] + '</div></div>' + ico('dir').replace('<svg', '<svg width="18" height="18" style="stroke:var(--mut);fill:none;stroke-width:1.8"') + '</button>').join('') +
       (S.inst ? '<button class="row" data-a="instalar"><div class="l"><div class="t">Instalar o app</div><div class="s">adicionar à tela inicial como aplicativo</div></div></button>' : '') + '<button class="row" data-a="biotog"><div class="l"><div class="t">Desbloqueio por biometria</div><div class="s">' + (ls('bio') ? 'ativado, toque para desativar' : 'desativado, toque para ativar') + '</div></div></button>' +
       '<button class="row" data-a="tema"><div class="l"><div class="t">Tema</div><div class="s">' + (S.tema === 'dark' ? 'escuro' : 'claro') + ', toque para trocar</div></div></button></div>' +
       '<button class="btn sec" data-a="sair" style="margin-top:20px">Sair</button><div class="sub" style="text-align:center;margin-top:16px">AKC Finanças</div>';
   }
+  if (sub === 'meta') return vMeta(d, back);
   if (sub === 'resumo') {
     return back('Resumo por conta') + '<div class="sub" style="margin-bottom:10px">Toque em uma conta e informe o saldo do banco para ver a diferença.</div><div class="card">' + d.map((c, i) => {
       const conf = ls('conf_' + c.banco + '|' + c.conta), ref = /^Cart/.test(c.tipo) ? -c.saldo : c.saldo, diff = conf != null ? ref - parseFloat(conf) : null;
@@ -858,6 +968,99 @@ document.addEventListener('change', ev => {
   if (ev.target.id === 'f_grupo' && S.L) { readL(); S.L.cat = ''; fixCat(); drawL(); }
 });
 document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.id === 'pw') { const b = document.querySelector('[data-a=entrar]'); if (b) b.click(); } });
+
+/* ---------- Meta da Moto: tela, formulários e ações ---------- */
+const ymC = ym => MES[+ym.slice(5, 7) - 1].slice(0, 3) + '/' + ym.slice(2, 4);
+function metaGrafico(ms) {
+  const W = 300, H = 140, pl = 10, pr = 10, pt = 12, pb = 22, n = ms.length, serie = ms.map(x => x.saldo);
+  const mx = Math.max.apply(null, serie.concat([0])), mn = Math.min.apply(null, serie.concat([0])), sp = (mx - mn) || 1, passo = Math.ceil(n / 7);
+  const X = i => pl + (n < 2 ? (W - pl - pr) / 2 : i * (W - pl - pr) / (n - 1)), Y = v => pt + (mx - v) / sp * (H - pt - pb);
+  let h = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block">';
+  h += '<line x1="0" x2="' + W + '" y1="' + Y(0) + '" y2="' + Y(0) + '" stroke="var(--line2)" stroke-dasharray="3 3"/>';
+  h += '<polyline fill="none" stroke="var(--c1)" stroke-width="2.2" stroke-linejoin="round" points="' + serie.map((v, i) => X(i) + ',' + Y(v)).join(' ') + '"/>';
+  ms.forEach((m, i) => {
+    h += '<circle cx="' + X(i) + '" cy="' + Y(m.saldo) + '" r="' + (m.gasto > 0 ? 3.6 : 2) + '" fill="' + (m.saldo < 0 ? 'var(--neg)' : m.gasto > 0 ? 'var(--c2)' : 'var(--c1)') + '"/>';
+    if (i % passo === 0 || i === n - 1) h += '<text x="' + X(i) + '" y="' + (H - 6) + '" font-size="8" text-anchor="' + (i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle') + '" fill="var(--mut)">' + ymC(m.ym) + '</text>';
+  });
+  return h + '</svg><div class="sub" style="margin-top:4px">Pontos laranja: meses com gasto.</div>';
+}
+function vMeta(d, back) {
+  const c = d.cfg, ate = S.metaAte || '';
+  let h = back('Meta da Moto') + '<div class="sub" style="margin-bottom:10px">Cofrinho ' + esc(c.conta) + ': revisões, IPVA e licenciamento até ' + ymC(d.hz) + '. Toque em qualquer valor para mudar.</div>';
+  d.alertas.forEach(a => { h += '<div class="alert">' + esc(a) + '</div>'; });
+  h += '<h2>Resumo</h2><div class="card">' +
+    '<div class="row"><div class="l"><div class="t">Saldo do cofrinho hoje</div></div><div class="v">' + money(d.saldo) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Gastos previstos</div><div class="s">' + (c.reajuste ? 'com reajuste de ' + String(c.reajuste).replace('.', ',') + '% nas revisões' : 'sem reajuste') + '</div></div><div class="v">' + money(d.pend) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Ainda falta guardar</div></div><div class="v">' + money(d.falta) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Meta fecha em</div><div class="s">último aporte necessário</div></div><div class="v">' + (d.fecha ? ymC(d.fecha) : 'não fecha') + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Folga no fim (' + ymC(d.hz) + ')</div></div><div class="v ' + (d.folga < 0 ? 'neg' : '') + '">' + money(d.folga) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Menor saldo do período</div><div class="s">em ' + ymC(d.minimo.ym) + '</div></div><div class="v ' + (d.minimo.v < 0 ? 'neg' : '') + '">' + money(d.minimo.v) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Aporte mínimo por mês</div><div class="s">igual, de ' + ymC(ymAdd(d.ym0, 1)) + ' a ' + ymC(d.hz) + '</div></div><div class="v">' + (d.aporteMin == null ? '—' : money(d.aporteMin)) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Carteira BB total</div></div><div class="v m">' + money(d.carteira) + '</div></div>' +
+    (d.cmp.n ? '<div class="row"><div class="l"><div class="t">Aportes: previsto × lançado</div><div class="s">' + d.cmp.n + ' meses</div></div><div class="v">' + money(d.cmp.real) + ' / ' + money(d.cmp.prev) + '</div></div>' : '') + '</div>';
+  h += '<h2>Saldo mês a mês</h2><div class="card" style="padding:12px 16px">' + metaGrafico(d.meses) + '</div>';
+  h += '<h2>Simulação</h2><div class="card">' +
+    '<button class="row" data-a="mt_reaj"><div class="l"><div class="t">Reajuste da tabela (revisões)</div><div class="s">simula aumento no preço das revisões</div></div><div class="v">' + String(c.reajuste).replace('.', ',') + '%</div></button>' +
+    '<button class="row" data-a="mt_ate"><div class="l"><div class="t">Fechar a meta até…</div><div class="s">quanto guardar por mês</div></div><div class="v">' + (ate ? ymC(ate) : 'escolher') + '</div></button>' +
+    (d.ate ? '<div class="row"><div class="l"><div class="t">' + (d.ate.valor == null ? 'Não é possível fechar até ' + ymC(d.ate.ym) : money(d.ate.valor) + ' por mês até ' + ymC(d.ate.ym)) + '</div><div class="s">de ' + ymC(ymAdd(d.ym0, 1)) + ' em diante, sem aportes depois</div></div>' + (d.ate.valor == null ? '' : '<button class="link" data-a="mt_ateap">aplicar</button>') + '<button class="link" data-a="mt_atelimpa">limpar</button></div>' : '') +
+    '<button class="row" data-a="mt_min"><div class="l"><div class="t">Aplicar o aporte mínimo a todos os meses</div><div class="s">' + (d.aporteMin == null ? 'indisponível' : money(d.aporteMin) + ' por mês') + '</div></div></button></div>';
+  h += '<h2>Aportes e gastos por mês</h2><div class="card">' + d.meses.map(m => {
+    const futuro = m.ym > d.ym0, itens = m.itens.length ? ' · ' + m.itens.map(esc).join(', ') : '';
+    const sub = (futuro ? 'aporte ' + money(m.aporte) : (m.real ? 'aporte lançado ' + money(m.real) : 'mês atual')) + (m.gasto ? ' · gasto ' + money(m.gasto) : '') + itens;
+    return '<button class="row" ' + (futuro ? 'data-a="mt_aporte" data-v="' + m.ym + '"' : '') + '><div class="l"><div class="t">' + esc(ymC(m.ym)) + '</div><div class="s" style="white-space:normal">' + sub + '</div></div><div class="v ' + (m.saldo < 0 ? 'neg' : '') + '">' + money(m.saldo) + '</div></button>';
+  }).join('') + '</div><button class="btn sec" style="margin-top:12px" data-a="mt_aplicar">Aplicar o mesmo aporte a vários meses</button>';
+  h += '<h2>Gastos (revisões, IPVA e licenciamento)</h2><div class="card">' + c.gastos.slice().sort((a, b) => a.ym < b.ym ? -1 : a.ym > b.ym ? 1 : 0).map(g =>
+    '<button class="row" data-a="mt_gasto" data-v="' + esc(g.id) + '"><div class="l"><div class="t">' + esc(g.nome) + '</div><div class="s">' + ymC(g.ym) + ' · ' + (g.pago ? 'paga' : 'prevista') + '</div></div><div class="v">' + money(g.valor) + '</div></button>').join('') +
+    '</div><button class="btn" style="margin-top:12px" data-a="mt_gasto" data-v="">Novo gasto</button>';
+  return h;
+}
+const metaClone = () => JSON.parse(JSON.stringify(S.d.cfg));
+const metaSalvar = cfg => api('metaSet', { meta: cfg });
+const metaMesesEntre = (a, b) => { const r = []; for (let y = a; y <= b && r.length < 120; y = ymAdd(y, 1)) r.push(y); return r; };
+document.addEventListener('click', async ev => {
+  const idb = ev.target && ev.target.id, t = ev.target.closest('[data-a^="mt_"]');
+  try {
+    if (idb === 'mt_del') {
+      if (!await askConfirm('Excluir este gasto da meta?')) return;
+      const cfg = metaClone(); cfg.gastos = cfg.gastos.filter(x => x.id !== S.mgId); await metaSalvar(cfg); closeSheet(); return reload();
+    }
+    if (!t) return;
+    const a = t.dataset.a, v = t.dataset.v, d = S.d;
+    if (a === 'mt_gasto') {
+      const g = d.cfg.gastos.find(x => x.id === v) || null; S.mgId = g ? g.id : '';
+      return formSheet(g ? 'Editar gasto da moto' : 'Novo gasto da moto', [
+        { id: 'n', l: 'Nome', v: g ? g.nome : '' }, { id: 'm', l: 'Mês', type: 'month', v: g ? g.ym : '' },
+        { id: 'v', l: 'Valor (R$) — aceita conta', v: g ? inpNum(g.valor) : '', num: 1 },
+        { id: 's', l: 'Situação', sel: [['0', 'Prevista (ainda vai pagar)'], ['1', 'Já paga']], v: g && g.pago ? '1' : '0' },
+        { id: 'j', l: 'Entra no reajuste da tabela?', sel: [['1', 'Sim (revisão)'], ['0', 'Não (IPVA, licenciamento)']], v: g ? (g.reaj ? '1' : '0') : '1' }
+      ], 'Salvar', async x => {
+        const nome = x.n.trim(), val = parseNum(x.v), pago = x.s === '1';
+        if (!nome) throw new Error('Informe o nome.'); if (!/^\d{4}-\d{2}$/.test(x.m)) throw new Error('Escolha o mês.'); if (!(val > 0)) throw new Error('Informe o valor.');
+        const cfg = metaClone(), o = { id: g ? g.id : 'g' + Date.now(), nome: nome, ym: x.m, valor: val, pago: pago, reaj: x.j === '1' };
+        const i = cfg.gastos.findIndex(y => y.id === o.id); if (i >= 0) cfg.gastos[i] = o; else cfg.gastos.push(o);
+        await metaSalvar(cfg);
+      }, g ? '<button class="btn del" id="mt_del">Excluir este gasto</button>' : '');
+    }
+    if (a === 'mt_aporte') return formSheet('Aporte de ' + ymC(v), [{ id: 'v', l: 'Valor do aporte (R$) — 0 para nenhum', v: inpNum(d.cfg.aportes[v] || 0), num: 1 }], 'Salvar', async x => { const cfg = metaClone(); cfg.aportes[v] = Math.max(0, parseNum(x.v)); await metaSalvar(cfg); });
+    if (a === 'mt_aplicar') return formSheet('Aporte em vários meses', [{ id: 'a', l: 'Do mês', type: 'month', v: ymAdd(d.ym0, 1) }, { id: 'b', l: 'Até o mês', type: 'month', v: d.hz }, { id: 'v', l: 'Valor do aporte (R$)', num: 1, p: '0,00' }], 'Aplicar', async x => {
+      if (!/^\d{4}-\d{2}$/.test(x.a) || !/^\d{4}-\d{2}$/.test(x.b) || x.b < x.a) throw new Error('Escolha os meses (início antes do fim).');
+      const cfg = metaClone(), val = Math.max(0, parseNum(x.v)); metaMesesEntre(x.a, x.b).forEach(k => { cfg.aportes[k] = val; }); await metaSalvar(cfg);
+    });
+    if (a === 'mt_reaj') return formSheet('Reajuste da tabela', [{ id: 'v', l: 'Aumento no preço das revisões (%) — 0 para nenhum', v: inpNum(d.cfg.reajuste), num: 1 }], 'Salvar', async x => { const cfg = metaClone(); cfg.reajuste = parseNum(x.v); await metaSalvar(cfg); });
+    if (a === 'mt_ate') return formSheet('Fechar a meta até', [{ id: 'm', l: 'Mês', type: 'month', v: S.metaAte || '' }], 'Calcular', async x => { if (!/^\d{4}-\d{2}$/.test(x.m) || x.m <= d.ym0) throw new Error('Escolha um mês depois de hoje.'); S.metaAte = x.m; });
+    if (a === 'mt_atelimpa') { S.metaAte = ''; return reload(); }
+    if (a === 'mt_ateap') {
+      if (!d.ate || d.ate.valor == null) return;
+      if (!await askConfirm('Aplicar ' + money(d.ate.valor) + ' por mês de ' + ymC(ymAdd(d.ym0, 1)) + ' até ' + ymC(d.ate.ym) + ' e zerar os aportes depois disso?')) return;
+      const cfg = metaClone(); metaMesesEntre(ymAdd(d.ym0, 1), d.hz).forEach(k => { cfg.aportes[k] = k <= d.ate.ym ? d.ate.valor : 0; }); await metaSalvar(cfg); S.metaAte = ''; return reload();
+    }
+    if (a === 'mt_min') {
+      if (d.aporteMin == null) return toast('Não há aporte que feche a meta.');
+      if (!await askConfirm('Aplicar ' + money(d.aporteMin) + ' por mês de ' + ymC(ymAdd(d.ym0, 1)) + ' até ' + ymC(d.hz) + '? Isso troca os aportes desses meses.')) return;
+      const cfg = metaClone(); metaMesesEntre(ymAdd(d.ym0, 1), d.hz).forEach(k => { cfg.aportes[k] = d.aporteMin; }); await metaSalvar(cfg); return reload();
+    }
+  } catch (e) { toast(e.message); }
+});
 
 const touchAct = () => { try { sessionStorage.setItem('akc_last', String(Date.now())); } catch (e) { } };
 const recent = () => { try { return Date.now() - Number(sessionStorage.getItem('akc_last') || 0) < 60000; } catch (e) { return false; } };
