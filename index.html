@@ -290,12 +290,19 @@ html,body{overscroll-behavior-y:contain}
       var serie = [], d;
       for (d = ini; d <= fech; d = diaMais_(d, 1)) serie.push({ data: d, v: r2_(porDia[d] || 0) });
       var total = serie.length, dias = dias_(h, fech) + 1, passados = Math.max(1, total - dias + 1);
-      var teto = baseUsada_(), usado = r2_(compras + antigas + fixos), media = r2_(ateHoje / passados);
+      /* pagamento antecipado desta fatura (além do que se devia no fechamento anterior) devolve limite quando a base é o saldo da conta */
+      var devAnt = 0, pagos = 0;
+      L.forEach(function (r) {
+        if (r.banco !== BASE_BANCO || r.conta !== BASE_CONTA) return;
+        if (r.data <= ant) devAnt -= r.valor; else if (r.data <= h && r.tipo === 'Interno' && r.valor > 0) pagos += r.valor;
+      });
+      var antecip = prefs_().baseTipo === 'saldo' ? r2_(Math.max(0, pagos - Math.max(0, r2_(devAnt)))) : 0;
+      var teto = r2_(baseUsada_() + antecip), usado = r2_(compras + antigas + fixos), media = r2_(ateHoje / passados);
       var livre = teto - (usado - gHoje), limite = livre > 0 ? r2_(livre / dias) : 0;
       var pode = livre > 0 ? r2_(limite - gHoje) : r2_(teto - usado);
       var previsao = r2_(ateHoje / passados * total + futuras + antigas + fixos);
       return { hoje: h, ini: ini, fecha: fech, dias: dias, passados: passados, teto: r2_(teto), usado: usado, gastoHoje: r2_(gHoje), limite: limite, pode: pode,
-        media: media, previsao: previsao, compras: r2_(compras), antigas: r2_(antigas), fixos: r2_(fixos), serie: serie };
+        media: media, previsao: previsao, antecip: antecip, compras: r2_(compras), antigas: r2_(antigas), fixos: r2_(fixos), serie: serie };
     }
     function contasGraf_() {
       var L = lanc_(), C = contas_(), h = hoje_(), ov = fechOv_(), t = P_(h);
@@ -822,7 +829,7 @@ function vSmiles(m, back) {
   h += '<h2>Gasto dia a dia</h2><div class="card" style="padding:16px"><div id="diatxt" style="font-size:15px;font-weight:600;margin-bottom:10px">' + (sel >= 0 ? diaTxt(m.serie[sel], m.hoje) : '') + '</div><svg viewBox="0 0 ' + W + ' ' + H + '" width="100%">' + barras + '<line x1="0" x2="' + W + '" y1="' + y + '" y2="' + y + '" stroke="var(--mut)" stroke-dasharray="4 4" style="pointer-events:none"/></svg>' +
     '<div class="sub" style="display:flex;justify-content:space-between;gap:6px"><span>' + dm(m.ini) + '</span><span>laranja = hoje · tracejado = média</span><span>' + dm(m.fecha) + '</span></div></div>';
   h += '<h2>Como chegou no teto usado</h2><div class="card">' + row('Compras desta fatura', 'inclui as de hoje', money(m.compras)) + row('Parcelas de compras antigas', 'só a desta fatura', money(m.antigas)) + row('Contas fixas ainda por vir', 'até ' + dm(m.fecha), money(m.fixos)) + '</div>';
-  h += '<h2>Ajustes</h2><div class="card">' + bt('data-a="sub" data-v="base"', 'Teto da fatura', 'é a Base do Pode gastar', money(m.teto)) + bt('data-a="sub" data-v="fech"', 'Fecha no dia', 'ajuste em Fechamento das faturas', String(+m.fecha.slice(8, 10))) + '</div>';
+  h += '<h2>Ajustes</h2><div class="card">' + bt('data-a="sub" data-v="base"', 'Teto da fatura', m.antecip > 0 ? 'Base do Pode gastar + ' + money(m.antecip) + ' já pagos' : 'é a Base do Pode gastar', money(m.teto)) + bt('data-a="sub" data-v="fech"', 'Fecha no dia', 'ajuste em Fechamento das faturas', String(+m.fecha.slice(8, 10))) + '</div>';
   return h;
 }
 
@@ -873,6 +880,7 @@ function vMais() {
   if (sub === 'base') {
     return back('Base do Pode gastar') + '<div class="card"><button class="row" data-a="basefix"><div class="l"><div class="t">Valor fixo</div><div class="s">toque para editar (aceita conta)</div></div><div class="v">' + money(d.base.valor) + '</div></button>' +
       '<div class="row"><div class="l"><div class="t">Origem da base</div><div class="s">valor usado no cálculo</div></div><select id="basesel" style="max-width:58%;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:14px"><option value="fixo"' + (d.base.tipo === 'saldo' ? '' : ' selected') + '>Valor fixo · ' + money(d.base.valor) + '</option><option value="saldo"' + (d.base.tipo === 'saldo' ? ' selected' : '') + '>Saldo conta corrente BB · ' + money(d.base.saldo || 0) + '</option></select></div>' +
+      '<button class="row" data-a="basea"><div class="l"><div class="t">Guardar na conta</div><div class="s">descontado do saldo (só com origem Saldo)</div></div><div class="v">' + money(Math.max(0, -(d.base.ajuste || 0))) + '</div></button>' +
       '<button class="row" data-a="media"><div class="l"><div class="t">Média das faturas</div><div class="s">só informativo, não entra no cálculo</div></div><div class="v">' + money(d.media) + '</div></button></div>';
   }
   return '';
@@ -1039,7 +1047,7 @@ document.addEventListener('click', async ev => {
   }
   if (a === 'basev') return formSheet('Valor base', [{ id: 'v', l: 'Base do Pode gastar (R$)', v: inpNum(S.d.base.valor), num: 1 }], 'Salvar', async x => { await api('baseSet', { valor: x.v }); });
   if (a === 'basetipo') { try { await api('baseSet', { tipo: S.d.base.tipo === 'saldo' ? 'fixo' : 'saldo' }); reload(); } catch (e) { toast(e.message); } return; }
-  if (a === 'basea') return formSheet('Ajuste sobre o saldo', [{ id: 'v', l: 'Ajuste (R$) — use - para diminuir', v: String(S.d.base.ajuste || 0).replace('.', ',') }], 'Salvar', async x => { await api('baseSet', { ajuste: x.v }); });
+  if (a === 'basea') return formSheet('Guardar na conta', [{ id: 'v', l: 'Valor que não é para gastar (R$) — 0 para nenhum', v: String(Math.max(0, -(S.d.base.ajuste || 0))).replace('.', ',') }], 'Salvar', async x => { await api('baseSet', { ajuste: -Math.abs(parseNum(x.v) || 0) }); });
   if (a === 'basefix') return formSheet('Valor fixo da base', [{ id: 'v', l: 'Valor fixo (R$) — aceita conta, ex.: 3000-250', v: inpNum(S.d.base.valor) }], 'Salvar', async x => { await api('baseSet', { valor: parseNum(x.v) }); });
   if (a === 'dia') { const x = S.d.serie[+v]; S.diaSel = x.data; $('#diatxt').textContent = diaTxt(x, S.d.hoje); document.querySelectorAll('[data-barra]').forEach(e => e.style.opacity = e.dataset.barra === v ? '1' : '.35'); return; }
   if (a === 'media') return formSheet('Média das faturas', [{ id: 'v', l: 'Média (R$) — só informativo', v: inpNum(S.d.media), num: 1 }], 'Salvar', async x => { await api('mediaSet', { valor: x.v }); });
