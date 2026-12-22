@@ -223,7 +223,7 @@ html,body{overscroll-behavior-y:contain}
         devida: r2_(devida), previstos: prev, totalPrev: r2_(tot), fora: fora, faturas: faturas, media: num_(pf.mediaFatura), medFat: medFat_(L, C, h, ov),
         pct: base > 0 ? Math.round(devida / base * 100) : 0,
         saldos: { contaCorrente: ccBB, cofrinhos: r2_(cof), aplicado: saldoConta_(L, BASE_BANCO, 'Aplicado') },
-        meta: metaResumo_()
+        meta: metaResumo_(), smiles: smiles_()
       };
     }
     function resumo_() {
@@ -260,6 +260,41 @@ html,body{overscroll-behavior-y:contain}
     function config_() {
       var pf = prefs_();
       return { categorias: cats_(), contas: contas_(), fixos: fixos_(), fechOv: fechOv_(), base: { valor: baseValor_(), tipo: pf.baseTipo || 'fixo', ajuste: num_(pf.baseAjuste || 0), saldo: saldoConta_(lanc_(), BASE_BANCO, 'Conta Corrente') }, media: num_(pf.mediaFatura) };
+    }
+    /* ---------- Cartão Smiles: gasto por dia no ciclo da fatura ---------- */
+    function diaMais_(iso, k) { var p = P_(iso), t = new Date(Date.UTC(p.y, p.m - 1, p.d + k)); return iso_(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()); }
+    function smiles_() {
+      var L = lanc_(), h = hoje_(), ov = fechOv_();
+      var card = contas_().filter(function (c) { return c.banco === BASE_BANCO && c.conta === BASE_CONTA; })[0];
+      if (!card) return null;
+      var fech = proxFech_(card, h, ov), pf = P_(fech), pm = addMes_(pf.y, pf.m, -1), ant = iso_(pm.y, pm.m, fechDia_(card, pm.y, pm.m, ov)), ini = diaMais_(ant, 1);
+      var porDia = {}, compras = 0, ateHoje = 0, futuras = 0, antigas = 0, gHoje = 0;
+      L.forEach(function (r) {
+        if (r.banco !== BASE_BANCO || r.conta !== BASE_CONTA || r.data <= ant || r.data > fech) return;
+        if (r.tipo === 'Interno' && r.valor > 0) return; /* pagamento da fatura não é gasto */
+        var v = -r.valor, k = parseInt(String(r.parcela || '').split('/')[0], 10);
+        if (k > 1) { antigas += v; return; } /* parcela de compra antiga: pesa no teto, fora da média */
+        compras += v;
+        if (r.data > h) { futuras += v; return; }
+        ateHoje += v; porDia[r.data] = (porDia[r.data] || 0) + v;
+        if (r.data === h) gHoje += v;
+      });
+      var fixos = 0, t = P_(h);
+      fixos_().forEach(function (f) {
+        if (f.banco !== BASE_BANCO || f.conta !== BASE_CONTA || !f.dia) return;
+        var dt = iso_(t.y, t.m, Math.min(f.dia, dim_(t.y, t.m)));
+        if (dt <= h) { var n = addMes_(t.y, t.m, 1); dt = iso_(n.y, n.m, Math.min(f.dia, dim_(n.y, n.m))); }
+        if (dt <= fech) fixos += f.valor;
+      });
+      var serie = [], d;
+      for (d = ini; d <= fech; d = diaMais_(d, 1)) serie.push({ data: d, v: r2_(porDia[d] || 0) });
+      var total = serie.length, dias = dias_(h, fech) + 1, passados = Math.max(1, total - dias + 1);
+      var teto = num_(prefs_().tetoSmiles || 0), usado = r2_(compras + antigas + fixos), media = r2_(ateHoje / passados);
+      var livre = teto - (usado - gHoje), limite = livre > 0 ? r2_(livre / dias) : 0;
+      var pode = livre > 0 ? r2_(limite - gHoje) : r2_(teto - usado);
+      var previsao = r2_(ateHoje / passados * total + futuras + antigas + fixos);
+      return { hoje: h, ini: ini, fecha: fech, dias: dias, passados: passados, teto: r2_(teto), usado: usado, gastoHoje: r2_(gHoje), limite: limite, pode: pode,
+        media: media, previsao: previsao, compras: r2_(compras), antigas: r2_(antigas), fixos: r2_(fixos), serie: serie };
     }
     function contasGraf_() {
       var L = lanc_(), C = contas_(), h = hoje_(), ov = fechOv_(), t = P_(h);
@@ -455,7 +490,7 @@ html,body{overscroll-behavior-y:contain}
         return { saldo: m.saldo, falta: m.falta, fecha: m.fecha, folga: m.folga, minimo: m.minimo, aviso: m.alertas[0] || '' };
       } catch (e) { return null; }
     }
-    return { meta: meta_, metaLimpa: function (m) { return metaLimpa_(m, true); }, hoje_: hoje_, init: init_, inicio: inicio_, resumo: resumo_, extrato: extrato_, analises: analises_, config: config_, contas: contasGraf_, salvarLinhas: salvarLinhas_, atualizarCampos: atualizarCampos_, cats: cats_, contasLista: contas_, fixos: fixos_, fechOv: fechOv_, num: num_, r2: r2_, P: P_, dim: dim_, norm: norm_ };
+    return { smiles: smiles_, meta: meta_, metaLimpa: function (m) { return metaLimpa_(m, true); }, hoje_: hoje_, init: init_, inicio: inicio_, resumo: resumo_, extrato: extrato_, analises: analises_, config: config_, contas: contasGraf_, salvarLinhas: salvarLinhas_, atualizarCampos: atualizarCampos_, cats: cats_, contasLista: contas_, fixos: fixos_, fechOv: fechOv_, num: num_, r2: r2_, P: P_, dim: dim_, norm: norm_ };
   }
   var api = { make: make, num: num_, r2: r2_ };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.AKCcalc = api;
@@ -606,9 +641,10 @@ const WR = {
     const b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'base'), base); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {};
   },
   async metaSet(d) { const m = ENG.metaLimpa(d.meta || {}), pf = Object.assign({}, DB.prefs, { metaMoto: m }), b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {}; },
+  async smilesSet(d) { const v = ENG.num(d.valor); if (!(v > 0)) throw new Error('Informe um teto maior que zero.'); const pf = Object.assign({}, DB.prefs, { tetoSmiles: ENG.r2(v) }), b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {}; },
   async mediaSet(d) { const pf = Object.assign({}, DB.prefs, { mediaFatura: ENG.num(d.valor) }), b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'config', 'prefs'), pf); await commit(b); return {}; }
 };
-const RD = { login: () => ({}), init: () => ENG.init(), inicio: () => ENG.inicio(), boot: () => ({ init: ENG.init(), inicio: ENG.inicio() }), resumo: () => ENG.resumo(), extrato: d => ENG.extrato(d), analises: d => ENG.analises(d), config: () => ENG.config(), contas: () => ENG.contas(), meta: d => ENG.meta(d) };
+const RD = { login: () => ({}), init: () => ENG.init(), inicio: () => ENG.inicio(), boot: () => ({ init: ENG.init(), inicio: ENG.inicio() }), resumo: () => ENG.resumo(), smiles: () => ENG.smiles(), extrato: d => ENG.extrato(d), analises: d => ENG.analises(d), config: () => ENG.config(), contas: () => ENG.contas(), meta: d => ENG.meta(d) };
 async function api(acao, dados) {
   if (!S.token) throw new Error('Entre com a sua conta Google.');
   await startData();
@@ -640,7 +676,7 @@ async function load() {
   if (T === 'inicio') acao = 'inicio';
   else if (T === 'extrato') { S.ym = S.ym || S.init.hoje.slice(0, 7); acao = 'extrato'; dd = { ym: S.ym }; }
   else if (T === 'analises') { if (S.aTab === 'contas') acao = 'contas'; else { S.ymA = S.ymA || S.init.hoje.slice(0, 7); acao = 'analises'; dd = { ym: S.ymA }; } }
-  else if (T === 'mais') { if (S.sub === 'resumo') acao = 'resumo'; else if (S.sub === 'meta') { acao = 'meta'; dd = {}; } else if (S.sub) acao = 'config'; }
+  else if (T === 'mais') { if (S.sub === 'resumo') acao = 'resumo'; else if (S.sub === 'smiles') acao = 'smiles'; else if (S.sub === 'meta') { acao = 'meta'; dd = {}; } else if (S.sub) acao = 'config'; }
   if (!acao) { S.d = {}; render(); return; }
   S.ac = acao;
   try {
@@ -677,6 +713,10 @@ function vInicio() {
     '<div class="sub">' + money(d.sobra) + ' restantes ÷ ' + d.dias + (d.dias === 1 ? ' dia' : ' dias') + ' até fechar a fatura (' + dm(d.fecha) + ')</div>' +
     '<div class="bar"><i style="width:' + Math.max(0, Math.min(100, d.pct)) + '%"></i></div><div class="sub">Fatura BB aberta: ' + money(d.devida) + ' · ' + d.pct + '% da base de ' + money(d.base) + '</div></div>';
   if (neg) h += '<div class="alert">A fatura aberta e os fixos já passam da base. Gastos no cartão BB agora aumentam o estouro.</div>';
+  if (d.smiles) { const m = d.smiles; h += '<h2>Cartão Smiles</h2><button class="card" data-a="sub" data-v="smiles" style="display:block;width:100%;text-align:left">' +
+    '<div class="row"><div class="l"><div class="t">Ainda posso hoje</div><div class="s">' + (m.teto ? 'já descontado o gasto de hoje' : 'toque para definir o teto') + '</div></div><div class="v' + (m.teto && m.pode < 0 ? ' neg' : '') + '" style="font-size:22px;font-weight:700">' + (m.teto ? money(m.pode) : '—') + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Gasto de hoje</div></div><div class="v">' + money(m.gastoHoje) + '</div></div>' +
+    '<div class="row"><div class="l"><div class="t">Média por dia</div></div><div class="v">' + money(m.media) + '</div></div></button>'; }
   h += '<h2>Previstos até fechar a fatura</h2>';
   h += d.previstos.length ? '<div class="card">' + d.previstos.map(p => '<div class="row"><div class="l"><div class="t">' + esc(p.nome) + '</div><div class="s">dia ' + dm(p.data) + '</div></div><div class="v">' + money(p.valor) + '</div></div>').join('') +
     '<div class="row"><div class="l"><div class="t">Total previsto</div></div><div class="v">' + money(d.totalPrev) + '</div></div></div>' : '<div class="sub">Nenhum fixo previsto até o fechamento.</div>';
@@ -760,16 +800,47 @@ function vAnalises() {
   return h;
 }
 
+function vSmiles(m, back) {
+  if (!m || !m.serie) return back('Cartão Smiles') + '<div class="sub">Cartão não encontrado nas contas.</div>';
+  const row = (t, s, v) => '<div class="row"><div class="l"><div class="t">' + t + '</div>' + (s ? '<div class="s">' + s + '</div>' : '') + '</div><div class="v">' + v + '</div></div>';
+  const bt = (a, t, s, v) => '<button class="row" ' + a + '><div class="l"><div class="t">' + t + '</div><div class="s">' + s + '</div></div><div class="v">' + v + '</div></button>';
+  let h = back('Cartão Smiles') + '<div class="hero"><div class="lbl">Ainda posso gastar hoje</div>';
+  if (m.teto) {
+    h += '<div class="big ' + (m.pode < 0 ? 'neg' : '') + '">' + money(m.pode) + '</div><div class="sub">Limite de hoje ' + money(m.limite) + ' − gasto de hoje ' + money(m.gastoHoje) + '</div>' +
+      '<div class="bar"><i style="width:' + Math.max(0, Math.min(100, m.usado / m.teto * 100)) + '%"></i></div><div class="sub">' + money(m.usado) + ' comprometidos de um teto de ' + money(m.teto) + '</div></div>';
+    if (m.usado > m.teto) h += '<div class="alert">O teto desta fatura foi ultrapassado em ' + money(m.usado - m.teto) + '.</div>';
+  } else h += '<div class="big">—</div></div><button class="btn" data-a="teto">Definir o teto da fatura</button>';
+  const dif = m.teto - m.previsao;
+  h += '<h2>Ritmo desta fatura (' + dm(m.ini) + ' a ' + dm(m.fecha) + ')</h2><div class="card">' + row('Gasto de hoje', '', money(m.gastoHoje)) +
+    row('Média por dia', m.passados + (m.passados === 1 ? ' dia' : ' dias') + ', sem parcelas antigas', money(m.media)) +
+    row('Previsão no fechamento', m.teto ? money(Math.abs(dif)) + (dif >= 0 ? ' abaixo do teto' : ' acima do teto') : '', money(m.previsao)) + '</div>';
+  const n = m.serie.length, W = 440, H = 110, mx = Math.max(m.media, 1, ...m.serie.map(x => x.v)), y = (H - Math.max(0, m.media) / mx * H).toFixed(1);
+  const barras = m.serie.map((x, i) => { const a = Math.max(0, x.v) / mx * H; return '<rect x="' + (i * W / n + 2).toFixed(1) + '" y="' + (H - a).toFixed(1) + '" width="' + (W / n - 4).toFixed(1) + '" height="' + a.toFixed(1) + '" rx="2" fill="var(' + (x.data === m.hoje ? '--c2' : '--c1') + ')"><title>' + dm(x.data) + ': ' + money(x.v) + '</title></rect>'; }).join('');
+  h += '<h2>Gasto dia a dia</h2><div class="card" style="padding:16px"><svg viewBox="0 0 ' + W + ' ' + H + '" width="100%">' + barras + '<line x1="0" x2="' + W + '" y1="' + y + '" y2="' + y + '" stroke="var(--mut)" stroke-dasharray="4 4"/></svg>' +
+    '<div class="sub" style="display:flex;justify-content:space-between;gap:6px"><span>' + dm(m.ini) + '</span><span>laranja = hoje · tracejado = média</span><span>' + dm(m.fecha) + '</span></div></div>';
+  h += '<h2>Como chegou no teto usado</h2><div class="card">' + row('Compras desta fatura', 'inclui as de hoje', money(m.compras)) + row('Parcelas de compras antigas', 'só a desta fatura', money(m.antigas)) + row('Contas fixas ainda por vir', 'até ' + dm(m.fecha), money(m.fixos)) + '</div>';
+  h += '<h2>Ajustes</h2><div class="card">' + bt('data-a="teto"', 'Teto da fatura', 'toque para editar', m.teto ? money(m.teto) : 'definir') + bt('data-a="sub" data-v="fech"', 'Fecha no dia', 'ajuste em Fechamento das faturas', String(+m.fecha.slice(8, 10))) + '</div>';
+  return h;
+}
+
 function vMais() {
   const sub = S.sub, d = S.d;
   const back = t => '<div class="top"><button class="icobtn" data-a="voltar" style="margin-left:-10px">' + ico('esq') + '</button><h1 style="margin:0;flex:1">' + t + '</h1>' + eye() + '</div>';
   if (!sub) {
-    const it = [['meta', 'Meta da Moto', 'revisões, IPVA e licenciamento'], ['resumo', 'Resumo por conta', 'saldo de cada conta e conferência com o banco'], ['cats', 'Categorias', 'grupos e categorias'], ['contas', 'Contas e cofrinhos', 'adicionar ou remover'], ['fech', 'Fechamento das faturas', 'dia padrão e ajuste por mês'], ['fixos', 'Contas fixas', 'valores mensais previstos'], ['base', 'Base do Pode gastar', 'valor base e média de fatura']];
-    return '<div class="top"><h1>Mais</h1>' + eye() + '</div><div class="card">' + it.map(x => '<button class="row" data-a="sub" data-v="' + x[0] + '"><div class="l"><div class="t">' + x[1] + '</div><div class="s">' + x[2] + '</div></div>' + ico('dir').replace('<svg', '<svg width="18" height="18" style="stroke:var(--mut);fill:none;stroke-width:1.8"') + '</button>').join('') +
-      (S.inst ? '<button class="row" data-a="instalar"><div class="l"><div class="t">Instalar o app</div><div class="s">adicionar à tela inicial como aplicativo</div></div></button>' : '') + '<button class="row" data-a="biotog"><div class="l"><div class="t">Desbloqueio por biometria</div><div class="s">' + (ls('bio') ? 'ativado, toque para desativar' : 'desativado, toque para ativar') + '</div></div></button>' +
-      '<button class="row" data-a="tema"><div class="l"><div class="t">Tema</div><div class="s">' + (S.tema === 'dark' ? 'escuro' : 'claro') + ', toque para trocar</div></div></button></div>' +
+    const seta = ico('dir').replace('<svg', '<svg width="18" height="18" style="stroke:var(--mut);fill:none;stroke-width:1.8"');
+    const linha = (at, t, s, fim) => '<button class="row" ' + at + '><div class="l"><div class="t">' + t + '</div><div class="s">' + s + '</div></div>' + (fim || '') + '</button>';
+    const ir = x => linha('data-a="sub" data-v="' + x[0] + '"', x[1], x[2], seta);
+    const sec = (t, h) => '<h2>' + t + '</h2><div class="card">' + h + '</div>';
+    return '<div class="top"><h1>Mais</h1>' + eye() + '</div>' +
+      sec('Acompanhamento', [['smiles', 'Cartão Smiles', 'gasto de hoje, média e previsão'], ['meta', 'Meta da Moto', 'revisões, IPVA e licenciamento'], ['resumo', 'Resumo por conta', 'saldo de cada conta e conferência com o banco']].map(ir).join('')) +
+      sec('Cartões e cálculo', [['fech', 'Fechamento das faturas', 'dia padrão e ajuste por mês'], ['base', 'Base do Pode gastar', 'valor base e média de fatura']].map(ir).join('')) +
+      sec('Cadastros', [['contas', 'Contas e cofrinhos', 'adicionar ou remover'], ['cats', 'Categorias', 'grupos e categorias'], ['fixos', 'Contas fixas', 'valores mensais previstos']].map(ir).join('')) +
+      sec('Aparelho', (S.inst ? linha('data-a="instalar"', 'Instalar o app', 'adicionar à tela inicial como aplicativo') : '') +
+        linha('data-a="biotog"', 'Desbloqueio por biometria', ls('bio') ? 'ativado, toque para desativar' : 'desativado, toque para ativar') +
+        linha('data-a="tema"', 'Tema', (S.tema === 'dark' ? 'escuro' : 'claro') + ', toque para trocar')) +
       '<button class="btn sec" data-a="sair" style="margin-top:20px">Sair</button><div class="sub" style="text-align:center;margin-top:16px">AKC Finanças</div>';
   }
+  if (sub === 'smiles') return vSmiles(d, back);
   if (sub === 'meta') return vMeta(d, back);
   if (sub === 'resumo') {
     return back('Resumo por conta') + '<div class="sub" style="margin-bottom:10px">Toque em uma conta e informe o saldo do banco para ver a diferença.</div><div class="card">' + d.map((c, i) => {
@@ -967,6 +1038,7 @@ document.addEventListener('click', async ev => {
   if (a === 'basetipo') { try { await api('baseSet', { tipo: S.d.base.tipo === 'saldo' ? 'fixo' : 'saldo' }); reload(); } catch (e) { toast(e.message); } return; }
   if (a === 'basea') return formSheet('Ajuste sobre o saldo', [{ id: 'v', l: 'Ajuste (R$) — use - para diminuir', v: String(S.d.base.ajuste || 0).replace('.', ',') }], 'Salvar', async x => { await api('baseSet', { ajuste: x.v }); });
   if (a === 'basefix') return formSheet('Valor fixo da base', [{ id: 'v', l: 'Valor fixo (R$) — aceita conta, ex.: 3000-250', v: inpNum(S.d.base.valor) }], 'Salvar', async x => { await api('baseSet', { valor: parseNum(x.v) }); });
+  if (a === 'teto') return formSheet('Teto da fatura Smiles', [{ id: 'v', l: 'Teto (R$) — aceita conta, ex.: 3000-250', v: S.d.teto ? inpNum(S.d.teto) : '' }], 'Salvar', async x => { await api('smilesSet', { valor: parseNum(x.v) }); });
   if (a === 'media') return formSheet('Média das faturas', [{ id: 'v', l: 'Média (R$) — só informativo', v: inpNum(S.d.media), num: 1 }], 'Salvar', async x => { await api('mediaSet', { valor: x.v }); });
 });
 document.addEventListener('change', ev => { const e = ev.target; if (e && e.dataset && e.dataset.f) { const a = e.dataset.f === 'fc' ? (S.fc = S.fc || []) : (S.fg = S.fg || []); const i = a.indexOf(e.value); if (e.checked && i < 0) a.push(e.value); if (!e.checked && i >= 0) a.splice(i, 1); render(); } });
