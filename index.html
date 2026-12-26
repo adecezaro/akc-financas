@@ -159,7 +159,16 @@ html,body{overscroll-behavior-y:contain}
       return D.C.map(function (r) { return { banco: r.banco, conta: r.conta, tipo: r.tipo, dia: (r.dia === '' || r.dia == null) ? null : num_(r.dia), ehCartao: String(r.tipo).indexOf('Cartão') === 0 }; });
     }
     function fixos_() {
-      return D.X.map(function (r) { return { linha: r.ordem, nome: r.nome, banco: r.banco, conta: r.conta, dia: (r.dia === '' || r.dia == null) ? null : num_(r.dia), valor: num_(r.valor), obs: r.obs || '' }; });
+      var h = hoje_(), t = P_(h);
+      return D.X.map(function (r) {
+        var dia = (r.dia === '' || r.dia == null) ? null : num_(r.dia), prox = '';
+        if (dia) { /* próxima cobrança depois de hoje */
+          prox = iso_(t.y, t.m, Math.min(dia, dim_(t.y, t.m)));
+          if (prox <= h) { var n = addMes_(t.y, t.m, 1); prox = iso_(n.y, n.m, Math.min(dia, dim_(n.y, n.m))); }
+        }
+        /* pago = data da cobrança que já caiu adiantada: essa não é mais reservada */
+        return { linha: r.ordem, nome: r.nome, banco: r.banco, conta: r.conta, dia: dia, valor: num_(r.valor), obs: r.obs || '', prox: prox, pago: r.pago || '', adiantado: !!prox && r.pago === prox };
+      });
     }
     function prefs_() { return D.prefs || {}; }
     function fechOv_() { var o = {}, m = (D.fech && D.fech.porMes) || {}; Object.keys(m).forEach(function (k) { o[k] = num_(m[k]); }); return o; }
@@ -207,7 +216,7 @@ html,body{overscroll-behavior-y:contain}
           if (!f.dia) return;
           var dt = iso_(t.y, t.m, Math.min(f.dia, dim_(t.y, t.m)));
           if (dt <= h) { var n = addMes_(t.y, t.m, 1); dt = iso_(n.y, n.m, Math.min(f.dia, dim_(n.y, n.m))); }
-          if (dt > h && dt < fech) { item.data = dt; prev.push(item); tot += f.valor; }
+          if (dt > h && dt < fech && !f.adiantado) { item.data = dt; prev.push(item); tot += f.valor; }
           return;
         }
         fora.push(item);
@@ -285,7 +294,7 @@ html,body{overscroll-behavior-y:contain}
         if (f.banco !== BASE_BANCO || f.conta !== BASE_CONTA || !f.dia) return;
         var dt = iso_(t.y, t.m, Math.min(f.dia, dim_(t.y, t.m)));
         if (dt <= h) { var n = addMes_(t.y, t.m, 1); dt = iso_(n.y, n.m, Math.min(f.dia, dim_(n.y, n.m))); }
-        if (dt <= fech) fixos += f.valor;
+        if (dt <= fech && !f.adiantado) fixos += f.valor;
       });
       var serie = [], d;
       for (d = ini; d <= fech; d = diaMais_(d, 1)) serie.push({ data: d, v: r2_(porDia[d] || 0) });
@@ -626,7 +635,12 @@ const WR = {
     const nome = String(d.nome || '').trim(); if (!nome) throw new Error('Informe o nome.');
     const dia = (d.dia === '' || d.dia == null) ? null : Math.round(ENG.num(d.dia)), ex = d.linha ? DB.X.find(x => x.ordem === Number(d.linha)) : null;
     const o = ex ? ex.ordem : maxOrd(DB.X) + 1, b = FB.F.writeBatch(FB.db);
-    b.set(FB.F.doc(FB.db, 'fixos', ex ? ex._id : pad(o, 3)), { nome, banco: d.banco, conta: d.conta, dia: dia || null, valor: ENG.num(d.valor), obs: String(d.obs || ''), ordem: o }); await commit(b); return {};
+    b.set(FB.F.doc(FB.db, 'fixos', ex ? ex._id : pad(o, 3)), { nome, banco: d.banco, conta: d.conta, dia: dia || null, valor: ENG.num(d.valor), obs: String(d.obs || ''), ordem: o, pago: (ex && ex.pago) || '' }); await commit(b); return {};
+  },
+  async fixoPago(d) {
+    const ex = DB.X.find(x => x.ordem === Number(d.linha)); if (!ex) throw new Error('Fixo não encontrado.');
+    const o = Object.assign({}, ex, { pago: String(d.data || '') }); delete o._id;
+    const b = FB.F.writeBatch(FB.db); b.set(FB.F.doc(FB.db, 'fixos', ex._id), o); await commit(b); return {};
   },
   async fixoDel(d) { const ex = DB.X.find(x => x.ordem === Number(d.linha)); if (!ex) throw new Error('Fixo não encontrado.'); const b = FB.F.writeBatch(FB.db); b.delete(FB.F.doc(FB.db, 'fixos', ex._id)); await commit(b); return {}; },
   async fechSet(d) {
@@ -875,7 +889,7 @@ function vMais() {
     }).join('');
   }
   if (sub === 'fixos') {
-    return back('Contas fixas') + '<div class="card">' + d.fixos.map(f => '<button class="row" data-a="fixo" data-v="' + f.linha + '"><div class="l"><div class="t">' + esc(f.nome) + '</div><div class="s">' + esc(f.banco + ' — ' + f.conta) + (f.dia ? ' · dia ' + f.dia : ' · sem dia') + '</div></div><div class="v">' + money(f.valor) + '</div></button>').join('') + '</div><button class="btn" style="margin-top:20px" data-a="fixo" data-v="0">Novo fixo</button>';
+    return back('Contas fixas') + '<div class="card">' + d.fixos.map(f => '<button class="row" data-a="fixo" data-v="' + f.linha + '"><div class="l"><div class="t">' + esc(f.nome) + '</div><div class="s">' + esc(f.banco + ' — ' + f.conta) + (f.dia ? ' · dia ' + f.dia : ' · sem dia') + (f.adiantado ? ' · já caiu (' + dm(f.prox) + ')' : '') + '</div></div><div class="v">' + money(f.valor) + '</div></button>').join('') + '</div><button class="btn" style="margin-top:20px" data-a="fixo" data-v="0">Novo fixo</button>';
   }
   if (sub === 'base') {
     return back('Base do Pode gastar') + '<div class="card"><button class="row" data-a="basefix"><div class="l"><div class="t">Valor fixo</div><div class="s">toque para editar (aceita conta)</div></div><div class="v">' + money(d.base.valor) + '</div></button>' +
@@ -1043,8 +1057,18 @@ document.addEventListener('click', async ev => {
   }
   if (a === 'fixo') {
     const f = S.d.fixos.find(x => x.linha === +v) || {}, cs = S.d.contas.map(c => [ck(c), c.banco + ' — ' + c.conta]);
-    return formSheet(f.linha ? 'Editar fixo' : 'Novo fixo', [{ id: 'n', l: 'Nome', v: f.nome }, { id: 'c', l: 'Conta', sel: cs, v: f.banco ? f.banco + '|' + f.conta : cs[0][0] }, { id: 'd', l: 'Dia da cobrança', v: f.dia || '', num: 1 }, { id: 'v', l: 'Valor mensal (R$)', v: f.valor != null ? inpNum(f.valor) : '', num: 1 }, { id: 'o', l: 'Observação', v: f.obs }], 'Salvar', async x => { const c = splitCk(x.c); await api('fixoSave', { linha: f.linha || 0, nome: x.n, banco: c.banco, conta: c.conta, dia: x.d, valor: x.v, obs: x.o }); }, f.linha ? '<button class="btn del" id="gx">Excluir fixo</button>' : '');
+    return formSheet(f.linha ? 'Editar fixo' : 'Novo fixo', [{ id: 'n', l: 'Nome', v: f.nome }, { id: 'c', l: 'Conta', sel: cs, v: f.banco ? f.banco + '|' + f.conta : cs[0][0] }, { id: 'd', l: 'Dia da cobrança', v: f.dia || '', num: 1 }, { id: 'v', l: 'Valor mensal (R$)', v: f.valor != null ? inpNum(f.valor) : '', num: 1 }, { id: 'o', l: 'Observação', v: f.obs }], 'Salvar', async x => { const c = splitCk(x.c); await api('fixoSave', { linha: f.linha || 0, nome: x.n, banco: c.banco, conta: c.conta, dia: x.d, valor: x.v, obs: x.o }); }, (f.linha && f.prox && f.conta === 'Cartão de Crédito' ? (f.adiantado ? '<button class="btn sec" data-a="desfazcaiu" data-v="' + f.linha + '">Desfazer "já caiu"</button>' : '<button class="btn sec" data-a="jacaiu" data-v="' + f.linha + '">Já caiu no cartão</button>') : '') + (f.linha ? '<button class="btn del" id="gx">Excluir fixo</button>' : ''));
   }
+  if (a === 'jacaiu') {
+    const f = S.d.fixos.find(x => x.linha === +v); if (!f) return;
+    const cats = [['', 'Já lancei — não lançar de novo']].concat(S.d.categorias.filter(c => c.nat !== 'Receita').map(c => [c.grupo + '|' + c.cat, 'Lançar agora em: ' + c.cat]));
+    const hj = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+    return formSheet(f.nome + ' — cobrança de ' + dm(f.prox), [{ id: 'c', l: 'Lançamento', sel: cats, v: '' }, { id: 'd', l: 'Data em que caiu (se for lançar)', v: hj, type: 'date' }, { id: 'v', l: 'Valor (se for lançar)', v: inpNum(f.valor), num: 1 }], 'Confirmar', async x => {
+      if (x.c) { const [grupo, cat] = x.c.split('|'); await api('salvar', { tipo: 'Despesa', data: x.d, desc: f.nome, valor: parseNum(x.v), banco: f.banco, conta: f.conta, grupo, cat, parcelas: 1 }); }
+      await api('fixoPago', { linha: f.linha, data: f.prox }); toast('A cobrança de ' + dm(f.prox) + ' não será mais reservada.');
+    });
+  }
+  if (a === 'desfazcaiu') { try { await api('fixoPago', { linha: +v, data: '' }); closeSheet(); toast('Voltou a reservar. O lançamento no extrato continua lá.'); reload(); } catch (e) { toast(e.message); } return; }
   if (a === 'basev') return formSheet('Valor base', [{ id: 'v', l: 'Base do Pode gastar (R$)', v: inpNum(S.d.base.valor), num: 1 }], 'Salvar', async x => { await api('baseSet', { valor: x.v }); });
   if (a === 'basetipo') { try { await api('baseSet', { tipo: S.d.base.tipo === 'saldo' ? 'fixo' : 'saldo' }); reload(); } catch (e) { toast(e.message); } return; }
   if (a === 'basea') return formSheet('Guardar na conta', [{ id: 'v', l: 'Valor que não é para gastar (R$) — 0 para nenhum', v: String(Math.max(0, -(S.d.base.ajuste || 0))).replace('.', ',') }], 'Salvar', async x => { await api('baseSet', { ajuste: -Math.abs(parseNum(x.v) || 0) }); });
