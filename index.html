@@ -889,7 +889,7 @@ function vMais() {
     }).join('');
   }
   if (sub === 'fixos') {
-    return back('Contas fixas') + '<div class="card">' + d.fixos.map(f => '<button class="row" data-a="fixo" data-v="' + f.linha + '"><div class="l"><div class="t">' + esc(f.nome) + '</div><div class="s">' + esc(f.banco + ' — ' + f.conta) + (f.dia ? ' · dia ' + f.dia : ' · sem dia') + (f.adiantado ? ' · já caiu (' + dm(f.prox) + ')' : '') + '</div></div><div class="v">' + money(f.valor) + '</div></button>').join('') + '</div><button class="btn" style="margin-top:20px" data-a="fixo" data-v="0">Novo fixo</button>';
+    return back('Contas fixas') + '<div class="card">' + d.fixos.map(f => '<button class="row" data-a="fixo" data-v="' + f.linha + '"><div class="l"><div class="t">' + esc(f.nome) + '</div><div class="s">' + (f.adiantado ? 'Já caiu (' + dm(f.prox) + ') · ' : '') + esc(f.banco + ' — ' + f.conta) + (f.dia ? ' · dia ' + f.dia : ' · sem dia') + '</div></div><div class="v">' + money(f.valor) + '</div></button>').join('') + '</div><button class="btn" style="margin-top:20px" data-a="fixo" data-v="0">Novo fixo</button>';
   }
   if (sub === 'base') {
     return back('Base do Pode gastar') + '<div class="card"><button class="row" data-a="basefix"><div class="l"><div class="t">Valor fixo</div><div class="s">toque para editar (aceita conta)</div></div><div class="v">' + money(d.base.valor) + '</div></button>' +
