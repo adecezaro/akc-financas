@@ -233,7 +233,8 @@ html,body{overscroll-behavior-y:contain}
         devida: r2_(devida), previstos: prev, totalPrev: r2_(tot), fora: fora, faturas: faturas, media: num_(pf.mediaFatura), medFat: medFat_(L, C, h, ov),
         pct: base > 0 ? Math.round(devida / base * 100) : 0,
         saldos: { contaCorrente: ccBB, cofrinhos: r2_(cof), aplicado: saldoConta_(L, BASE_BANCO, 'Aplicado') },
-        meta: metaResumo_(), smiles: smiles_()
+        meta: metaResumo_(), smiles: smiles_(),
+        fixosCartao: fixos_().filter(function (f) { return f.banco === BASE_BANCO && f.conta === BASE_CONTA && f.prox; })
       };
     }
     function resumo_() {
@@ -741,6 +742,7 @@ function vInicio() {
   h += '<h2>Previstos até fechar a fatura</h2>';
   h += d.previstos.length ? '<div class="card">' + d.previstos.map(p => '<div class="row"><div class="l"><div class="t">' + esc(p.nome) + '</div><div class="s">dia ' + dm(p.data) + '</div></div><div class="v">' + money(p.valor) + '</div></div>').join('') +
     '<div class="row"><div class="l"><div class="t">Total previsto</div></div><div class="v">' + money(d.totalPrev) + '</div></div></div>' : '<div class="sub">Nenhum fixo previsto até o fechamento.</div>';
+  if ((d.fixosCartao || []).length) h += '<button class="btn sec" style="margin-top:12px" data-a="jacaiuqual">Uma conta fixa já caiu no cartão?</button>';
   h += '<h2>Faturas abertas</h2><div class="card">' + d.faturas.map(f => '<div class="row"><div class="l"><div class="t">' + esc(f.banco + ' — ' + f.conta) + '</div><div class="s">fecha em ' + dm(f.fecha) + '</div></div><div class="v">' + money(f.aberta) + '</div></div>').join('') + '</div>';
   if (d.medFat && d.medFat.length) { const p = mPer(); h += '<div class="sub" style="margin-top:8px">Média das faturas (' + p + ' meses): ' + d.medFat.map(c => { const r = medF(c.faturas, p); return esc(c.banco) + ' ' + money(r.m) + (r.n < p ? ' (' + r.n + ' faturas)' : ''); }).join(' · ') + '</div>'; }
   else if (d.media) h += '<div class="sub" style="margin-top:8px">Média das faturas: ' + money(d.media) + ' (só informativo)</div>';
@@ -976,6 +978,15 @@ function formSheet(titulo, campos, botao, onOk, extra) {
 }
 const tiposConta = [['Conta corrente', 'Conta corrente'], ['Cartão de crédito', 'Cartão de crédito'], ['Cofrinho', 'Cofrinho'], ['Aplicação', 'Aplicação']];
 
+function folhaJaCaiu(f) {
+  const cats = [['', 'Já lancei — não lançar de novo']].concat(S.init.cats.filter(c => c.nat !== 'Receita').map(c => [c.grupo + '|' + c.cat, 'Lançar agora em: ' + c.cat]));
+  const hj = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+  formSheet(f.nome + ' — cobrança de ' + dm(f.prox), [{ id: 'c', l: 'Lançamento', sel: cats, v: '' }, { id: 'd', l: 'Data em que caiu (se for lançar)', v: hj, type: 'date' }, { id: 'v', l: 'Valor (se for lançar)', v: inpNum(f.valor), num: 1 }], 'Confirmar', async x => {
+    if (x.c) { const [grupo, cat] = x.c.split('|'); await api('salvar', { tipo: 'Despesa', data: x.d, desc: f.nome, valor: parseNum(x.v), banco: f.banco, conta: f.conta, grupo, cat, parcelas: 1 }); }
+    await api('fixoPago', { linha: f.linha, data: f.prox }); toast('A cobrança de ' + dm(f.prox) + ' não será mais reservada.');
+  });
+}
+
 /* ---------- ações ---------- */
 document.addEventListener('click', async ev => {
   const t = ev.target.closest('[data-a]'); if (!t) return;
@@ -1060,13 +1071,13 @@ document.addEventListener('click', async ev => {
     return formSheet(f.linha ? 'Editar fixo' : 'Novo fixo', [{ id: 'n', l: 'Nome', v: f.nome }, { id: 'c', l: 'Conta', sel: cs, v: f.banco ? f.banco + '|' + f.conta : cs[0][0] }, { id: 'd', l: 'Dia da cobrança', v: f.dia || '', num: 1 }, { id: 'v', l: 'Valor mensal (R$)', v: f.valor != null ? inpNum(f.valor) : '', num: 1 }, { id: 'o', l: 'Observação', v: f.obs }], 'Salvar', async x => { const c = splitCk(x.c); await api('fixoSave', { linha: f.linha || 0, nome: x.n, banco: c.banco, conta: c.conta, dia: x.d, valor: x.v, obs: x.o }); }, (f.linha && f.prox && f.conta === 'Cartão de Crédito' ? (f.adiantado ? '<button class="btn sec" data-a="desfazcaiu" data-v="' + f.linha + '">Desfazer "já caiu"</button>' : '<button class="btn sec" data-a="jacaiu" data-v="' + f.linha + '">Já caiu no cartão</button>') : '') + (f.linha ? '<button class="btn del" id="gx">Excluir fixo</button>' : ''));
   }
   if (a === 'jacaiu') {
-    const f = S.d.fixos.find(x => x.linha === +v); if (!f) return;
-    const cats = [['', 'Já lancei — não lançar de novo']].concat(S.d.categorias.filter(c => c.nat !== 'Receita').map(c => [c.grupo + '|' + c.cat, 'Lançar agora em: ' + c.cat]));
-    const hj = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
-    return formSheet(f.nome + ' — cobrança de ' + dm(f.prox), [{ id: 'c', l: 'Lançamento', sel: cats, v: '' }, { id: 'd', l: 'Data em que caiu (se for lançar)', v: hj, type: 'date' }, { id: 'v', l: 'Valor (se for lançar)', v: inpNum(f.valor), num: 1 }], 'Confirmar', async x => {
-      if (x.c) { const [grupo, cat] = x.c.split('|'); await api('salvar', { tipo: 'Despesa', data: x.d, desc: f.nome, valor: parseNum(x.v), banco: f.banco, conta: f.conta, grupo, cat, parcelas: 1 }); }
-      await api('fixoPago', { linha: f.linha, data: f.prox }); toast('A cobrança de ' + dm(f.prox) + ' não será mais reservada.');
-    });
+    const f = (S.d.fixos || S.d.fixosCartao).find(x => x.linha === +v); if (f) folhaJaCaiu(f);
+    return;
+  }
+  if (a === 'jacaiuqual') {
+    const l = S.d.fixosCartao.filter(f => !f.adiantado);
+    openSheet('<h3>Qual conta já caiu?</h3>' + (l.length ? l.map(f => '<button class="row" data-a="jacaiu" data-v="' + f.linha + '"><div class="l"><div class="t">' + esc(f.nome) + '</div><div class="s">cobrança de ' + dm(f.prox) + '</div></div><div class="v">' + money(f.valor) + '</div></button>').join('') : '<p class="sub">Todas já estão marcadas.</p>') + '<button class="btn sec" data-a="ovclose2">Cancelar</button>');
+    return;
   }
   if (a === 'desfazcaiu') { try { await api('fixoPago', { linha: +v, data: '' }); closeSheet(); toast('Voltou a reservar. O lançamento no extrato continua lá.'); reload(); } catch (e) { toast(e.message); } return; }
   if (a === 'basev') return formSheet('Valor base', [{ id: 'v', l: 'Base do Pode gastar (R$)', v: inpNum(S.d.base.valor), num: 1 }], 'Salvar', async x => { await api('baseSet', { valor: x.v }); });
